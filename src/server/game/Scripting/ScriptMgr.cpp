@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "ItemGossipScript.h"
 #include "ChatCommand.h"
 #include "Config.h"
 #include "Creature.h"
@@ -1559,6 +1560,16 @@ bool ScriptMgr::OnItemUse(Player* player, Item* item, SpellCastTargets const& ta
 
     GET_SCRIPT_RET(ItemScript, item->GetScriptId(), tmpscript, false);
     return tmpscript->OnUse(player, item, targets);
+}
+
+ItemGossipScript::~ItemGossipScript() = default;
+
+bool ItemGossipScript::DispatchSelection(Player* player, Item* item, uint32 gossipListId)
+{
+    GET_SCRIPT_RET(ItemScript, item->GetScriptId(), script, false);
+    if (auto* gossip = dynamic_cast<ItemGossipScript*>(script))
+        return gossip->OnGossipSelect(player, item, gossipListId);
+    return false;
 }
 
 bool ScriptMgr::OnItemExpire(Player* player, ItemTemplate const* proto)

@@ -517,6 +517,8 @@ void DynamicZoneMgr::SampleCapitalPatrols(uint32 elapsed)
                 anchors.push_back(node);
         });
         pop.patrolDistricts.clear();
+        pop.patrolIssues.clear();
+        pop.patrolPairs = 0;
         if (anchors.empty())
             continue;
         std::ranges::sort(anchors, {}, &WanderNode::GetWPId);
@@ -537,6 +539,13 @@ void DynamicZoneMgr::SampleCapitalPatrols(uint32 elapsed)
 
         for (Creature const* bot : bots)
         {
+            bot_ai const* ai = bot->GetBotAI();
+            auto const route = ai ? ai->GetCapitalPatrolStatus() : bot_ai::CapitalPatrolStatus{};
+            if (route.partner && bot->GetEntry() < route.partner)
+                ++pop.patrolPairs;
+            if (route.blockedTo)
+                pop.patrolIssues.push_back({bot->GetEntry(), route.blockedFrom, route.blockedTo, true});
+
             auto nearest = std::ranges::min_element(anchors, {}, [bot](WanderNode const* node) { return bot->GetExactDistSq(node); });
             auto& district = pop.patrolDistricts[nearest - anchors.begin()];
             ++district.bots;
@@ -553,7 +562,40 @@ void DynamicZoneMgr::SampleCapitalPatrols(uint32 elapsed)
                     sample = {previous.position, uint32(std::min<uint64>(uint64(previous.stationaryMs) + elapsed, CapitalStallMs))};
             }
             district.stalled += sample.stationaryMs >= CapitalStallMs;
+            if (sample.stationaryMs >= CapitalStallMs && route.to && (route.from != route.blockedFrom || route.to != route.blockedTo))
+                pop.patrolIssues.push_back({bot->GetEntry(), route.from, route.to, false});
             samples.emplace(bot->GetEntry(), sample);
+        }
+
+        // One pair per city, formed when two friendly patrols meet on the same route leg.
+        if (pop.patrolPairs || bots.size() < 3)
+            continue;
+        for (std::size_t i = 0; i < bots.size() && !pop.patrolPairs; ++i)
+        {
+            Creature const* first = bots[i];
+            bot_ai* firstAI = first->GetBotAI();
+            if (!firstAI || first->IsInCombat() || first->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_CONTROLLED))
+                continue;
+            auto const from = firstAI->GetCapitalPatrolStatus();
+            if (!from.to || from.partner || from.blockedTo)
+                continue;
+            for (std::size_t j = i + 1; j < bots.size(); ++j)
+            {
+                Creature const* second = bots[j];
+                bot_ai* secondAI = second->GetBotAI();
+                if (!secondAI || second->IsInCombat() || second->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_CONTROLLED) ||
+                    first->GetExactDistSq(second) > 12.f * 12.f ||
+                    BotDataMgr::GetTeamForFaction(first->GetFaction()) != BotDataMgr::GetTeamForFaction(second->GetFaction()) ||
+                    UsesCapitalConnectors(first->GetEntry()) != UsesCapitalConnectors(second->GetEntry()))
+                    continue;
+                auto const to = secondAI->GetCapitalPatrolStatus();
+                if (to.partner || to.blockedTo || to.from != from.from || to.to != from.to)
+                    continue;
+                firstAI->SetCapitalPartner(second->GetEntry());
+                secondAI->SetCapitalPartner(first->GetEntry());
+                ++pop.patrolPairs;
+                break;
+            }
         }
     }
     _patrolSamples = std::move(samples);

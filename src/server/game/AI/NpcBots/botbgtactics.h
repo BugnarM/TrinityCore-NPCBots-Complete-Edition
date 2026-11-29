@@ -166,6 +166,15 @@ inline bool ICSegmentOpen(float x1, float y1, float x2, float y2, uint32_t mask)
 }
 
 constexpr uint8_t ICSquad(uint32_t botId) { return uint8_t((botId % 40) / 5); }
+
+constexpr float IC_LOCAL_BANNER_RANGE = 12.f;
+constexpr float IC_BANNER_APPROACH_RADIUS = 2.5f;
+
+constexpr bool ICPreferNearbyBanner(bool hasAssignedBanner, bool neutral, float distance, float bestDistance)
+{
+    return distance < bestDistance && (hasAssignedBanner ? neutral && distance <= IC_LOCAL_BANNER_RANGE : distance <= 25.f);
+}
+
 constexpr uint8_t ICPrimaryNode(uint8_t squad, uint8_t team)
 {
     // ICNodePointType: refinery=0, quarry=1, docks=2, hangar=3, workshop=4.

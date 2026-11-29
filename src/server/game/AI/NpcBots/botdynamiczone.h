@@ -17,6 +17,12 @@ struct PatrolDistrict
     unsigned peakNearby = 0;
 };
 
+struct PatrolIssue
+{
+    uint32 botEntry, from, to;
+    bool avoiding;
+};
+
 struct ZonePopulation
 {
     uint32 mapId = 0;
@@ -30,6 +36,8 @@ struct ZonePopulation
     std::vector<uint32> activeBots;
     std::vector<ObjectGuid> darkKnights;
     std::vector<PatrolDistrict> patrolDistricts;
+    std::vector<PatrolIssue> patrolIssues;
+    unsigned patrolPairs = 0;
 };
 
 class DynamicZoneMgr

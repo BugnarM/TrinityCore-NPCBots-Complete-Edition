@@ -11584,6 +11584,7 @@ bool Unit::InitTamedPet(Pet* pet, uint8 level, uint32 spell_id)
 
     Creature* creature = victim->ToCreature();
 
+    float sharedKillDistance = 0.0f;
     //npcbot: if victim was killed by a wanderer/free bot and has no player tap, share kill credit, XP, and loot with nearest friendly player
     if (!player && creature && !creature->hasLootRecipient())
     {
@@ -11626,6 +11627,7 @@ bool Unit::InitTamedPet(Pet* pet, uint8 level, uint32 spell_id)
                 if (target)
                 {
                     player = target;
+                    sharedKillDistance = shareDist;
                     creature->LowerPlayerDamageReq(creature->GetMaxHealth());
                     creature->SetLootRecipient(player);
                 }
@@ -11729,11 +11731,14 @@ bool Unit::InitTamedPet(Pet* pet, uint8 level, uint32 spell_id)
 
             if (looter && !loot->GetPlayerQuestItems().empty() && sConfigMgr->GetBoolDefault("QuestLoot.AutoCollect", true, /*quiet=*/true))
             {
+                float const groupRewardDistance = sWorld->getFloatConfig(CONFIG_GROUP_XP_DISTANCE);
                 auto collectQuestLoot = [&](Player* recipient)
                 {
+                    float const rewardDistance = recipient == player && sharedKillDistance > 0.0f ?
+                        std::max(groupRewardDistance, sharedKillDistance) : groupRewardDistance;
                     if (!recipient || !recipient->IsAlive() || !recipient->IsInWorld() || recipient->HasPendingBind() ||
                         !creature->InSamePhase(recipient) ||
-                        !creature->IsWithinDistInMap(recipient, sWorld->getFloatConfig(CONFIG_GROUP_XP_DISTANCE)))
+                        !creature->IsWithinDistInMap(recipient, rewardDistance))
                         return;
 
                     uint32 const endSlot = loot->GetMaxSlotInLootFor(recipient);

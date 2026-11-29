@@ -1,15 +1,17 @@
 /*
  * Custom Scripts:
  * 1. The Dark Knight (Nemesis of the Living) - 5-Man Dungeon Boss roaming the open world.
- * 2. Companion Hearthstone - Item to summon or dismiss a random companion bot (Max 1).
+ * 2. Companion Hearthstone - Manage a party of four randomly selected NPCBots.
  */
 
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "Player.h"
 #include "Item.h"
+#include "ItemGossipScript.h"
 #include "JunkSale.h"
 #include "Creature.h"
+#include "Group.h"
 #include "TemporarySummon.h"
 #include "Map.h"
 #include "SpellAuras.h"
@@ -28,7 +30,7 @@
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "SpellHistory.h"
-#include "SpellPackets.h"
+#include "ScriptedGossip.h"
 #include "Trainer.h"
 #include "DBCStores.h"
 #include "Config.h"
@@ -377,22 +379,12 @@ public:
     }
 };
 
-/*
- * Companion Hearthstone System (Item 70901) & .companion command:
- * In open world (via Companion Hearthstone or .companion):
- * - Players can have up to 4 companions (forming a balanced 5-player party: 1 Tank, 1 Healer, 2 DPS).
- * - Allocation sequence & rules:
- *     1) Companion #1 MUST be Healer & DPS (Priest, Paladin, Shaman, Druid with BOT_ROLE_HEAL | BOT_ROLE_DPS).
- *     2) Maximum 1 Healer across all companions (no 2 healers allowed).
- *     3) Composition: 1 Tank, 1 Healer, 2 DPS.
- *        - Slot 1: Healer & DPS
- *        - Slot 2: Tank & DPS
- *        - Slot 3: DPS
- *        - Slot 4: DPS
- * - Dismissing:
- *     - Targeting a personal companion: dismisses that specific companion.
- *     - Using .companion dismiss or stone without a target when at max (4) companions: dismisses all companions.
- */
+namespace
+{
+using NPCBots::Companions::Role;
+
+enum class CompanionAction : uint32 { RecruitOne, Dismiss, FillParty, DismissAll };
+
 static bool IsPersonalCompanion(Creature const* bot)
 {
     return bot && !bot->GetSpawnId() && !bot->IsSummon() && !bot->IsTempBot();
@@ -416,211 +408,77 @@ static uint32 GetCompanionCooldown(Player const* player, uint64 now, uint32 dura
     return 0;
 }
 
-static void SetCompanionItemCooldown(Player* player, uint32 seconds)
+static std::vector<uint32> GetCompanionCandidates(Player const& player, Role role, uint8 requestedClass, std::set<uint8> const& classes)
 {
-    player->GetSpellHistory()->ResetCooldown(55884, true);
-    if (!seconds)
-        return;
-    player->GetSpellHistory()->AddCooldown(55884, ITEM_COMPANION_STONE, std::chrono::seconds(seconds));
-    WorldPackets::Spells::SpellCooldown packet;
-    packet.Caster = player->GetGUID();
-    packet.Flags = 0;
-    packet.SpellCooldowns.emplace_back(55884, seconds * 1000);
-    player->SendDirectMessage(packet.Write());
+    bool const alliance = player.GetRaceMask() & RACEMASK_ALLIANCE;
+    char const* races = alliance ? "1,3,4,7,11" : "2,5,6,8,10";
+    bool const deathKnight = player.GetClass() == CLASS_DEATH_KNIGHT || player.GetLevel() >= 55;
+    std::string eligibleClasses;
+    if (requestedClass)
+        eligibleClasses = std::to_string(requestedClass);
+    else if (role == Role::Healer)
+        eligibleClasses = "2,5,7,11";
+    else if (role == Role::Tank)
+        eligibleClasses = deathKnight ? "1,2,6,11" : "1,2,11";
+    else
+        eligibleClasses = "3,4,8,9";
+
+    auto candidates = [&](bool restrictRace) {
+        std::string query = "SELECT e.entry FROM creature_template_npcbot_extras e WHERE e.class IN (" + eligibleClasses + ')';
+        if (restrictRace)
+            query += std::string(" AND e.race IN (") + races + ')';
+        query += " AND NOT EXISTS (SELECT 1 FROM creature c WHERE c.id = e.entry)";
+        return WorldDatabase.Query(query.c_str());
+    };
+    auto availableCandidates = [&](QueryResult result) -> std::vector<uint32> {
+        if (!result)
+            return {};
+        std::vector<uint32> preferred, available;
+        do
+        {
+            uint32 const entry = result->Fetch()[0].GetUInt32();
+            NpcBotExtras const* extra = BotDataMgr::SelectNpcBotExtras(entry);
+            NpcBotData const* data = BotDataMgr::SelectNpcBotData(entry);
+            if (!extra || (data && data->owner) ||
+                !sObjectMgr->GetCreatureTemplate(entry) || BotDataMgr::FindBot(entry))
+                continue;
+            (classes.contains(extra->bclass) ? available : preferred).push_back(entry);
+        } while (result->NextRow());
+        Bcore::Containers::RandomShuffle(preferred);
+        Bcore::Containers::RandomShuffle(available);
+        preferred.insert(preferred.end(), available.begin(), available.end());
+        return preferred;
+    };
+    auto local = availableCandidates(candidates(true));
+    if (local.empty() && requestedClass)
+        return availableCandidates(candidates(false));
+    return local;
 }
 
-static bool ToggleCompanionBot(Player* player, uint8 requestedClass = 0, bool dismissAction = false)
+struct CompanionRecruit
 {
-    using namespace NPCBots::Companions;
-    if (!player || !player->IsInWorld() || player->IsBeingTeleported() || !player->GetSession())
-        return false;
+    uint32 entry;
+    Role role;
+    std::optional<std::pair<uint8, uint32>> prior;
+};
 
-    // Serialize the shared template selection and its attachment.
-    static std::mutex companionInvocationMutex;
-    std::lock_guard invocationLock(companionInvocationMutex);
-    bool const isGM = player->GetSession()->GetSecurity() >= SEC_GAMEMASTER;
-    uint64 const now = GameTime::GetGameTime();
-    uint32 const duration = isGM ? 0 : BotCfg::GetHealingSettings().companionCooldownSeconds;
-    ChatHandler chat(player->GetSession());
-    auto startCooldown = [&] {
-        if (!duration)
-            return;
-        CharacterDatabase.DirectExecute(Trinity::StringFormat(
-            "REPLACE INTO character_companion_stone (guid, first_use_done, last_use_time) VALUES ({}, 1, {})",
-            player->GetGUID().GetCounter(), now).c_str());
-        SetCompanionItemCooldown(player, duration);
-    };
+static void RestoreCompanionTemplate(CompanionRecruit const& recruit)
+{
+    if (!recruit.prior)
+        return;
 
-    std::vector<ObjectGuid> activeCompanions;
-    unsigned healers = 0;
-    unsigned tanks = 0;
-    std::set<uint8> existingClasses;
-    for (auto const& [guid, bot] : *player->GetBotMgr()->GetBotMap())
-        if (IsPersonalCompanion(bot))
-        {
-            activeCompanions.push_back(guid);
-            existingClasses.insert(bot->GetBotClass());
-            healers += bot->GetBotAI()->HasRole(BOT_ROLE_HEAL);
-            tanks += bot->GetBotAI()->HasRole(BOT_ROLE_TANK);
-        }
+    auto [spec, roles] = *recruit.prior;
+    BotDataMgr::UpdateNpcBotData(recruit.entry, NPCBOT_UPDATE_SPEC, &spec);
+    BotDataMgr::UpdateNpcBotData(recruit.entry, NPCBOT_UPDATE_ROLES, &roles);
+}
 
-    if (!requestedClass)
-        if (Unit* target = player->GetSelectedUnit(); target && target->IsCreature() &&
-            player->GetBotMgr()->GetBot(target->GetGUID()) && IsPersonalCompanion(target->ToCreature()))
-        {
-            chat.PSendSysMessage("Companionul %s a fost concediat.", target->GetName().c_str());
-            DismissCompanion(player, target->ToCreature());
-            player->CastSpell(player, 64034, true);
-            return true;
-        }
-
-    if (dismissAction || (!requestedClass && activeCompanions.size() >= MaxCompanions))
-    {
-        if (activeCompanions.empty())
-        {
-            chat.SendSysMessage("Nu ai niciun companion activ de concediat.");
-            return false;
-        }
-        for (ObjectGuid guid : activeCompanions)
-            DismissCompanion(player, player->GetBotMgr()->GetBot(guid));
-        chat.SendSysMessage("Toti companionii au fost concediati.");
-        player->CastSpell(player, 64034, true);
-        if (!GetCompanionCooldown(player, now, duration))
-            startCooldown();
-        return true;
-    }
-    if (activeCompanions.size() >= MaxCompanions)
-    {
-        chat.SendSysMessage("Ai deja patru companioni. Foloseste .companion dismiss pentru a-i retrage.");
-        return false;
-    }
-    if ((!isGM && player->IsInCombat()) || player->GetMap()->GetInstanceId())
-    {
-        chat.SendSysMessage("Cheama companionii in afara luptei si inainte de a intra intr-o instanta.");
-        return false;
-    }
-    if (uint32 remaining = GetCompanionCooldown(player, now, duration))
-    {
-        chat.PSendSysMessage("Piatra este in cooldown pentru inca %u secunde.", remaining);
-        SetCompanionItemCooldown(player, remaining);
-        return false;
-    }
-
-    Role const targetRole = NextRole(healers, tanks);
-    bool const canUseDeathKnight = player->GetClass() == CLASS_DEATH_KNIGHT || player->GetLevel() >= 55;
-    if (requestedClass)
-    {
-        if (requestedClass == BOT_CLASS_DEATH_KNIGHT && !canUseDeathKnight)
-        {
-            chat.SendSysMessage("Companionii Death Knight necesita nivelul 55.");
-            return false;
-        }
-        bool const healing = requestedClass == BOT_CLASS_PRIEST || requestedClass == BOT_CLASS_PALADIN ||
-            requestedClass == BOT_CLASS_SHAMAN || requestedClass == BOT_CLASS_DRUID;
-        bool const tanking = requestedClass == BOT_CLASS_WARRIOR || requestedClass == BOT_CLASS_PALADIN ||
-            requestedClass == BOT_CLASS_DEATH_KNIGHT || requestedClass == BOT_CLASS_DRUID;
-        if (!CanFill(targetRole, healing, tanking))
-        {
-            chat.SendSysMessage(targetRole == Role::Healer ?
-                "Urmatorul companion trebuie sa poata vindeca: priest, paladin, shaman sau druid." :
-                "Urmatorul companion trebuie sa poata tanka: warrior, paladin, death knight sau druid.");
-            return false;
-        }
-    }
-
-    // 5. Query matching bot templates
-    bool isAlliance = (player->GetRaceMask() & RACEMASK_ALLIANCE) != 0;
-    std::string raceFilter = isAlliance ? "1, 3, 4, 7, 11" : "2, 5, 6, 8, 10";
-
-    std::string query;
-    if (requestedClass != 0)
-    {
-        query = "SELECT entry FROM creature_template_npcbot_extras WHERE race IN (" + raceFilter +
-                ") AND class = " + std::to_string(requestedClass) + " ORDER BY RAND() LIMIT 20";
-    }
-    else
-    {
-        if (targetRole == Role::Healer)
-        {
-            // Healing classes: Paladin (2), Priest (5), Shaman (7), Druid (11)
-            query = "SELECT entry FROM creature_template_npcbot_extras WHERE race IN (" + raceFilter +
-                    ") AND class IN (2, 5, 7, 11) ORDER BY RAND() LIMIT 20";
-        }
-        else if (targetRole == Role::Tank)
-        {
-            // Tank classes: Warrior (1), Paladin (2), Druid (11), DK (6 if lvl >= 55)
-            if (canUseDeathKnight)
-                query = "SELECT entry FROM creature_template_npcbot_extras WHERE race IN (" + raceFilter +
-                        ") AND class IN (1, 2, 6, 11) ORDER BY RAND() LIMIT 20";
-            else
-                query = "SELECT entry FROM creature_template_npcbot_extras WHERE race IN (" + raceFilter +
-                        ") AND class IN (1, 2, 11) ORDER BY RAND() LIMIT 20";
-        }
-        else // Role::Damage
-        {
-            // DPS classes: Hunter (3), Rogue (4), Mage (8), Warlock (9)
-            query = "SELECT entry FROM creature_template_npcbot_extras WHERE race IN (" + raceFilter +
-                    ") AND class IN (3, 4, 8, 9) ORDER BY RAND() LIMIT 20";
-        }
-    }
-
-    QueryResult result = WorldDatabase.Query(query.c_str());
-    if (!result && requestedClass != 0)
-    {
-        std::string fallbackQuery = "SELECT entry FROM creature_template_npcbot_extras WHERE class = " +
-                                    std::to_string(requestedClass) + " ORDER BY RAND() LIMIT 20";
-        result = WorldDatabase.Query(fallbackQuery.c_str());
-    }
-
-    if (!result)
-    {
-        ChatHandler(player->GetSession()).SendSysMessage("No companion bot templates found!");
-        return false;
-    }
-
-    uint32 botEntry = 0;
-    do
-    {
-        uint32 candidate = (*result)[0].GetUInt32();
-        bool alreadyOwned = false;
-        if (player->GetBotMgr()->GetBotMap())
-        {
-            for (auto const& [guid, b] : *player->GetBotMgr()->GetBotMap())
-            {
-                if (b && b->GetEntry() == candidate)
-                {
-                    alreadyOwned = true;
-                    break;
-                }
-            }
-        }
-        NpcBotData const* data = BotDataMgr::SelectNpcBotData(candidate);
-        if (!BotDataMgr::FindBot(candidate) && !alreadyOwned && (!data || !data->owner))
-        {
-            // Avoid duplicate class if possible for DPS variety
-            NpcBotExtras const* candExtras = BotDataMgr::SelectNpcBotExtras(candidate);
-            if (candExtras && existingClasses.contains(candExtras->bclass) && result->GetRowCount() > 1)
-            {
-                if (!botEntry) botEntry = candidate;
-                continue;
-            }
-            botEntry = candidate;
-            break;
-        }
-    } while (result->NextRow());
-
-    if (!botEntry)
-    {
-        ChatHandler(player->GetSession()).SendSysMessage("No available companion bots found at this time!");
-        return false;
-    }
-
+static Creature* AttachCompanion(Player* player, CompanionRecruit& recruit)
+{
+    uint32 const botEntry = recruit.entry;
+    Role const targetRole = recruit.role;
     NpcBotExtras const* extras = BotDataMgr::SelectNpcBotExtras(botEntry);
     if (!extras)
-    {
-        ChatHandler(player->GetSession()).SendSysMessage("Failed to load companion bot extras!");
-        return false;
-    }
+        return nullptr;
 
     uint32 faction = BotDataMgr::GetDefaultFactionForBotRaceClass(extras->bclass, extras->race);
     uint8 spec = BOT_SPEC_DEFAULT;
@@ -729,118 +587,323 @@ static bool ToggleCompanionBot(Player* player, uint8 requestedClass = 0, bool di
         }
     }
 
-    NpcBotData const* oldData = BotDataMgr::SelectNpcBotData(botEntry);
-    uint8 oldSpec = oldData ? oldData->spec : spec;
-    uint32 oldRoles = oldData ? oldData->roles : roles;
-    auto restoreTemplate = [&] {
-        if (oldData)
-        {
-            BotDataMgr::UpdateNpcBotData(botEntry, NPCBOT_UPDATE_SPEC, &oldSpec);
-            BotDataMgr::UpdateNpcBotData(botEntry, NPCBOT_UPDATE_ROLES, &oldRoles);
-        }
-    };
-    if (!oldData)
-        BotDataMgr::AddNpcBotData(botEntry, roles, spec, faction);
-    else
+    if (NpcBotData const* oldData = BotDataMgr::SelectNpcBotData(botEntry))
     {
+        if (oldData->owner)
+            return nullptr;
+        recruit.prior = std::pair{oldData->spec, oldData->roles};
         BotDataMgr::UpdateNpcBotData(botEntry, NPCBOT_UPDATE_SPEC, &spec);
         BotDataMgr::UpdateNpcBotData(botEntry, NPCBOT_UPDATE_ROLES, &roles);
     }
+    else
+        BotDataMgr::AddNpcBotData(botEntry, roles, spec, faction);
 
     Position pos = player->GetPosition();
     Creature* bot = new Creature();
     if (!bot->LoadBotCreatureFromDB(0, player->GetMap(), true, true, botEntry, &pos))
     {
         delete bot;
-        restoreTemplate();
-        ChatHandler(player->GetSession()).SendSysMessage("Failed to spawn companion bot!");
+        RestoreCompanionTemplate(recruit);
+        return nullptr;
+    }
+    if (player->GetBotMgr()->AddBot(bot, true) != BOT_ADD_SUCCESS)
+    {
+        bot->DespawnOrUnsummon();
+        RestoreCompanionTemplate(recruit);
+        return nullptr;
+    }
+
+    bot->GetBotAI()->SetWanderer(false);
+    bot->SetNpcFlag(UNIT_NPC_FLAG_GOSSIP);
+    if (!player->GetBotMgr()->AddBotToGroup(bot))
+    {
+        DismissCompanion(player, bot);
+        RestoreCompanionTemplate(recruit);
+        return nullptr;
+    }
+
+    // Explicitly enforce roles on the spawned bot
+    if (targetRole == Role::Healer)
+    {
+        if (!bot->GetBotAI()->HasRole(BOT_ROLE_HEAL))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_HEAL, true);
+        if (!bot->GetBotAI()->HasRole(BOT_ROLE_DPS))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_DPS, true);
+        if (bot->GetBotAI()->HasRole(BOT_ROLE_TANK))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_TANK, true);
+    }
+    else if (targetRole == Role::Tank)
+    {
+        if (!bot->GetBotAI()->HasRole(BOT_ROLE_TANK))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_TANK, true);
+        if (!bot->GetBotAI()->HasRole(BOT_ROLE_DPS))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_DPS, true);
+        if (bot->GetBotAI()->HasRole(BOT_ROLE_HEAL))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_HEAL, true);
+    }
+    else // Role::Damage
+    {
+        if (!bot->GetBotAI()->HasRole(BOT_ROLE_DPS))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_DPS, true);
+        if (bot->GetBotAI()->HasRole(BOT_ROLE_HEAL))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_HEAL, true);
+        if (bot->GetBotAI()->HasRole(BOT_ROLE_TANK))
+            bot->GetBotAI()->ToggleRole(BOT_ROLE_TANK, true);
+    }
+    if (!bot->GetBotAI()->HasRole(BOT_ROLE_PARTY))
+        bot->GetBotAI()->ToggleRole(BOT_ROLE_PARTY, true);
+
+    return bot;
+}
+
+static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 requestedClass = 0)
+{
+    using namespace NPCBots::Companions;
+    if (!player || !player->IsInWorld() || player->IsBeingTeleported() || !player->GetSession())
+        return false;
+
+    bool const fillParty = action == CompanionAction::FillParty;
+    bool const dismissAll = action == CompanionAction::DismissAll;
+
+    // Serialize the shared template selection and its attachment.
+    static std::mutex companionInvocationMutex;
+    std::lock_guard invocationLock(companionInvocationMutex);
+    bool const isGM = player->GetSession()->GetSecurity() >= SEC_GAMEMASTER;
+    uint64 const now = GameTime::GetGameTime();
+    uint32 const duration = isGM ? 0 : BotCfg::GetHealingSettings().companionCooldownSeconds;
+    ChatHandler chat(player->GetSession());
+    auto startCooldown = [&] {
+        if (!duration)
+            return;
+        CharacterDatabase.DirectExecute(Trinity::StringFormat(
+            "REPLACE INTO character_companion_stone (guid, first_use_done, last_use_time) VALUES ({}, 1, {})",
+            player->GetGUID().GetCounter(), now).c_str());
+    };
+
+    std::vector<ObjectGuid> activeCompanions;
+    unsigned healers = 0;
+    unsigned tanks = 0;
+    unsigned damage = 0;
+    unsigned personalBots = 0;
+    std::set<uint8> existingClasses;
+    for (auto const& [guid, bot] : *player->GetBotMgr()->GetBotMap())
+    {
+        personalBots += !bot->IsSummon() && !bot->IsTempBot();
+        if (IsPersonalCompanion(bot))
+        {
+            activeCompanions.push_back(guid);
+            existingClasses.insert(bot->GetBotClass());
+            bool const healer = bot->GetBotAI()->HasRole(BOT_ROLE_HEAL);
+            bool const tank = bot->GetBotAI()->HasRole(BOT_ROLE_TANK);
+            healers += healer;
+            tanks += tank;
+            damage += !healer && !tank && bot->GetBotAI()->HasRole(BOT_ROLE_DPS);
+        }
+    }
+
+    if (!fillParty && !dismissAll && !requestedClass)
+        if (Unit* target = player->GetSelectedUnit(); target && target->IsCreature() &&
+            player->GetBotMgr()->GetBot(target->GetGUID()) && IsPersonalCompanion(target->ToCreature()))
+        {
+            chat.PSendSysMessage("Companionul %s a fost concediat.", target->GetName().c_str());
+            DismissCompanion(player, target->ToCreature());
+            player->CastSpell(player, 64034, true);
+            return true;
+        }
+
+    if (action == CompanionAction::Dismiss || dismissAll || (!fillParty && !requestedClass && activeCompanions.size() >= MaxCompanions))
+    {
+        if (activeCompanions.empty())
+        {
+            chat.SendSysMessage("Nu ai niciun companion activ de concediat.");
+            return false;
+        }
+        for (ObjectGuid guid : activeCompanions)
+            DismissCompanion(player, player->GetBotMgr()->GetBot(guid));
+        chat.SendSysMessage("Toti companionii au fost concediati.");
+        player->CastSpell(player, 64034, true);
+        if (!GetCompanionCooldown(player, now, duration))
+            startCooldown();
+        return true;
+    }
+    if (!fillParty && activeCompanions.size() >= MaxCompanions)
+    {
+        chat.SendSysMessage("Ai deja patru companioni. Foloseste .companion dismiss pentru a-i retrage.");
+        return false;
+    }
+    Group* group = player->GetGroup();
+    std::vector<ObjectGuid> detached;
+    if (fillParty)
+    {
+        if (!CanCompleteParty(activeCompanions.size(), healers, tanks, damage))
+        {
+            chat.SendSysMessage("Rolurile companionilor activi nu se potrivesc. Pastreaza cel mult 1 Tank, 1 Healer si 2 DPS.");
+            return false;
+        }
+        if (player->GetGroupInvite() || (group && (group->isRaidGroup() || group->GetInviteeCount() ||
+            std::ranges::any_of(group->GetMemberSlots(), [&](Group::MemberSlot const& member) {
+                return member.guid != player->GetGUID() && std::ranges::find(activeCompanions, member.guid) == activeCompanions.end();
+            }))))
+        {
+            chat.SendSysMessage("Piatra formeaza o grupa de cinci cu tine si companionii tai. Elibereaza locurile ocupate de alti membri.");
+            return false;
+        }
+        for (ObjectGuid guid : activeCompanions)
+            if (!group || !group->IsMember(guid))
+                detached.push_back(guid);
+        if (activeCompanions.size() == MaxCompanions && detached.empty())
+        {
+            chat.SendSysMessage("Grupa Companion Hearthstone este deja completa: 1 Tank, 1 Healer si 2 DPS, impreuna cu tine.");
+            return true;
+        }
+        unsigned const needed = MaxCompanions - activeCompanions.size();
+        if (needed && !isGM && personalBots + needed > BotCfg::GetMaxNpcBots(player))
+        {
+            chat.SendSysMessage("Nu ai suficiente locuri libere pentru patru companioni. Elibereaza locuri inainte sa folosesti piatra.");
+            return false;
+        }
+    }
+    if ((!isGM && player->IsInCombat()) || player->GetMap()->GetInstanceId())
+    {
+        chat.SendSysMessage("Cheama companionii in afara luptei si inainte de a intra intr-o instanta.");
+        return false;
+    }
+    if (uint32 remaining = activeCompanions.size() < MaxCompanions ? GetCompanionCooldown(player, now, duration) : 0)
+    {
+        chat.PSendSysMessage("Piatra este in cooldown pentru inca %u secunde.", remaining);
         return false;
     }
 
-    bot->SetPhaseMask(player->GetPhaseMask(), true);
-
-    if (player->GetBotMgr()->AddBot(bot, true) == BOT_ADD_SUCCESS)
+    Role const targetRole = NextRole(healers, tanks);
+    bool const canUseDeathKnight = player->GetClass() == CLASS_DEATH_KNIGHT || player->GetLevel() >= 55;
+    if (requestedClass)
     {
-        bot->GetBotAI()->SetWanderer(false);
-        bot->SetNpcFlag(UNIT_NPC_FLAG_GOSSIP);
-        if (!player->GetBotMgr()->AddBotToGroup(bot))
+        if (requestedClass == BOT_CLASS_DEATH_KNIGHT && !canUseDeathKnight)
         {
-            DismissCompanion(player, bot);
-            restoreTemplate();
-            chat.SendSysMessage("Companionul nu a putut intra in grup.");
+            chat.SendSysMessage("Companionii Death Knight necesita nivelul 55.");
             return false;
         }
-
-        // Explicitly enforce roles on the spawned bot
-        if (targetRole == Role::Healer)
+        bool const healing = requestedClass == BOT_CLASS_PRIEST || requestedClass == BOT_CLASS_PALADIN ||
+            requestedClass == BOT_CLASS_SHAMAN || requestedClass == BOT_CLASS_DRUID;
+        bool const tanking = requestedClass == BOT_CLASS_WARRIOR || requestedClass == BOT_CLASS_PALADIN ||
+            requestedClass == BOT_CLASS_DEATH_KNIGHT || requestedClass == BOT_CLASS_DRUID;
+        if (!CanFill(targetRole, healing, tanking))
         {
-            if (!bot->GetBotAI()->HasRole(BOT_ROLE_HEAL))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_HEAL, true);
-            if (!bot->GetBotAI()->HasRole(BOT_ROLE_DPS))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_DPS, true);
-            if (bot->GetBotAI()->HasRole(BOT_ROLE_TANK))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_TANK, true);
+            chat.SendSysMessage(targetRole == Role::Healer ?
+                "Urmatorul companion trebuie sa poata vindeca: priest, paladin, shaman sau druid." :
+                "Urmatorul companion trebuie sa poata tanka: warrior, paladin, death knight sau druid.");
+            return false;
         }
-        else if (targetRole == Role::Tank)
+    }
+
+    unsigned const needed = fillParty ? MaxCompanions - activeCompanions.size() : 1;
+    std::vector<CompanionRecruit> plan;
+    CompanionPools pools;
+    for (unsigned i = 0; i < needed; ++i)
+    {
+        Role const role = NextRole(healers, tanks);
+        pools[i] = i && role == plan.back().role ? pools[i - 1] : GetCompanionCandidates(*player, role, requestedClass, existingClasses);
+        plan.push_back({0, role, std::nullopt});
+        healers += role == Role::Healer;
+        tanks += role == Role::Tank;
+    }
+    auto const selected = PickDistinctCompanions(pools, needed);
+    if (!selected)
+    {
+        chat.SendSysMessage("Nu sunt suficienti companioni disponibili pentru rolurile necesare. Incearca din nou mai tarziu.");
+        return false;
+    }
+    for (std::size_t i = 0; i < plan.size(); ++i)
+        plan[i].entry = (*selected)[i];
+
+    std::vector<Creature*> attached;
+    std::vector<std::pair<Creature*, bool>> rejoined;
+    auto rollback = [&] {
+        for (auto const& [bot, hadPartyRole] : rejoined)
         {
-            if (!bot->GetBotAI()->HasRole(BOT_ROLE_TANK))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_TANK, true);
-            if (!bot->GetBotAI()->HasRole(BOT_ROLE_DPS))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_DPS, true);
-            if (bot->GetBotAI()->HasRole(BOT_ROLE_HEAL))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_HEAL, true);
+            player->GetBotMgr()->RemoveBotFromGroup(bot);
+            if (hadPartyRole && !bot->GetBotAI()->HasRole(BOT_ROLE_PARTY))
+                bot->GetBotAI()->ToggleRole(BOT_ROLE_PARTY, true);
         }
-        else // Role::Damage
+        for (std::size_t i = attached.size(); i > 0; --i)
         {
-            if (!bot->GetBotAI()->HasRole(BOT_ROLE_DPS))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_DPS, true);
-            if (bot->GetBotAI()->HasRole(BOT_ROLE_HEAL))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_HEAL, true);
-            if (bot->GetBotAI()->HasRole(BOT_ROLE_TANK))
-                bot->GetBotAI()->ToggleRole(BOT_ROLE_TANK, true);
+            DismissCompanion(player, attached[i - 1]);
+            RestoreCompanionTemplate(plan[i - 1]);
         }
-        if (!bot->GetBotAI()->HasRole(BOT_ROLE_PARTY))
-            bot->GetBotAI()->ToggleRole(BOT_ROLE_PARTY, true);
+        if (Group* currentGroup = player->GetGroup(); !group && currentGroup && currentGroup->GetMembersCount() == 1)
+            currentGroup->Disband();
+        chat.SendSysMessage("Grupa nu a putut fi formata. Incearca din nou.");
+        return false;
+    };
 
-        player->CastSpell(player, 64036, true); // Visual light effect
-
-        uint32 const newCount = uint32(activeCompanions.size() + 1);
-        char const* roleLabel = (targetRole == Role::Healer) ? "Healer & DPS" :
-                                (targetRole == Role::Tank)   ? "Tank" : "DPS";
-
-        ChatHandler(player->GetSession()).PSendSysMessage(
-            "|cff00ff00[Companion Hearthstone]|r Companion #%u: %s (%s) a sosit! (%u/%u companioni)",
-            newCount, bot->GetName().c_str(), roleLabel, newCount, uint32(MaxCompanions));
-
-        if (newCount == MaxCompanions)
-        {
-            ChatHandler(player->GetSession()).SendSysMessage(
-                "|cff00ccff[Companion Hearthstone]|r Ai format grupul complet de 4 companioni: 1 Healer, 1 Tank, 2 DPS!");
-        }
-
-        if (newCount == MaxCompanions && duration)
-            startCooldown();
+    for (auto& recruit : plan)
+        if (Creature* bot = AttachCompanion(player, recruit))
+            attached.push_back(bot);
         else
-            SetCompanionItemCooldown(player, 0);
-        return true;
+            return rollback();
+    for (ObjectGuid guid : detached)
+    {
+        Creature* bot = player->GetBotMgr()->GetBot(guid);
+        if (!bot)
+            return rollback();
+        bool const hadPartyRole = bot->GetBotAI()->HasRole(BOT_ROLE_PARTY);
+        if (!player->GetBotMgr()->AddBotToGroup(bot))
+            return rollback();
+        rejoined.emplace_back(bot, hadPartyRole);
+    }
+
+    unsigned const count = activeCompanions.size() + attached.size();
+    if (fillParty && (!player->GetGroup() || player->GetGroup()->GetMembersCount() != MaxCompanions + 1))
+        return rollback();
+
+    player->CastSpell(player, 64036, true);
+    if (count == MaxCompanions)
+    {
+        chat.SendSysMessage("|cff00ccff[Companion Hearthstone]|r Grupa completa: 1 Tank, 1 Healer si 2 DPS, impreuna cu tine!");
+        if (!attached.empty() && duration)
+            startCooldown();
     }
     else
     {
-        bot->DespawnOrUnsummon();
-        restoreTemplate();
-        ChatHandler(player->GetSession()).SendSysMessage("Could not attach companion bot!");
-        return false;
+        char const* role = targetRole == Role::Healer ? "Healer & DPS" : targetRole == Role::Tank ? "Tank" : "DPS";
+        chat.PSendSysMessage("|cff00ff00[Companion Hearthstone]|r %s (%s) a sosit! (%u/%u companioni)",
+            attached.front()->GetName().c_str(), role, count, MaxCompanions);
     }
+    return true;
+}
 }
 
-class item_companion_stone : public ItemScript
+class item_companion_stone : public ItemGossipScript
 {
 public:
-    item_companion_stone() : ItemScript("item_companion_stone") { }
+    item_companion_stone() : ItemGossipScript("item_companion_stone") { }
 
-    bool OnUse(Player* player, Item* /*item*/, SpellCastTargets const& /*targets*/) override
+    bool OnUse(Player* player, Item* item, SpellCastTargets const& /*targets*/) override
     {
-        ToggleCompanionBot(player);
+        ClearGossipMenuFor(player);
+        InitGossipMenuFor(player, ITEM_COMPANION_STONE);
+
+        uint32 const duration = player->GetSession()->GetSecurity() >= SEC_GAMEMASTER ? 0 : BotCfg::GetHealingSettings().companionCooldownSeconds;
+        uint32 const remaining = GetCompanionCooldown(player, GameTime::GetGameTime(), duration);
+        std::string recruit = "Grupa aleatorie (1 Tank, 1 Healer, 2 DPS)";
+        if (remaining)
+            recruit += Trinity::StringFormat(" - cooldown: {}m {}s", remaining / 60, remaining % 60);
+        AddGossipItemFor(player, GOSSIP_ICON_BATTLE, recruit, GOSSIP_SENDER_MAIN, uint32(CompanionAction::FillParty));
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Retrage toti companionii", GOSSIP_SENDER_MAIN, uint32(CompanionAction::DismissAll));
+        player->SendEquipError(EQUIP_ERR_OK, item, nullptr);
+        SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, item->GetGUID());
+        return true;
+    }
+
+    bool OnGossipSelect(Player* player, Item* /*item*/, uint32 gossipListId) override
+    {
+        if (GetGossipSenderFor(player, gossipListId) != GOSSIP_SENDER_MAIN)
+            return false;
+        auto const action = CompanionAction(GetGossipActionFor(player, gossipListId));
+        if (action != CompanionAction::FillParty && action != CompanionAction::DismissAll)
+            return false;
+        CloseGossipMenuFor(player);
+        ToggleCompanionBot(player, action);
         return true;
     }
 };
@@ -1226,9 +1289,10 @@ public:
             }
         }
 
-        if (player->GetSession()->GetSecurity() < SEC_GAMEMASTER)
-            if (uint32 remaining = GetCompanionCooldown(player, GameTime::GetGameTime(), BotCfg::GetHealingSettings().companionCooldownSeconds))
-                SetCompanionItemCooldown(player, remaining);
+        // Clear the legacy item lockout. Recruitment still uses the persistent companion timer.
+        player->GetSpellHistory()->ResetCooldowns([](auto const& cooldown) {
+            return cooldown->second.ItemId == ITEM_COMPANION_STONE;
+        }, true);
     }
 };
 
@@ -1421,7 +1485,7 @@ public:
             handler->SetSentErrorMessage(true);
             return false;
         }
-        return ToggleCompanionBot(player, requestedClass, dismissAction);
+        return ToggleCompanionBot(player, dismissAction ? CompanionAction::Dismiss : CompanionAction::RecruitOne, requestedClass);
     }
 };
 

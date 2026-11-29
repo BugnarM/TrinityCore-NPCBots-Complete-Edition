@@ -23,6 +23,7 @@
 #include "MovementTypedefs.h"
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <queue>
 #include <unordered_map>
 
@@ -336,6 +337,25 @@ bool ICLocalPathClear(Creature* bot, Position const& destination, uint32 gates, 
         if (!ICSegmentOpen(points[i - 1].x, points[i - 1].y, points[i].x, points[i].y, gates))
             return false;
     return true;
+}
+
+std::optional<Position> FindICBannerApproach(Creature* bot, GameObject const* banner, uint32 gates, float castRange)
+{
+    float const angleToBot = banner->GetAbsoluteAngle(bot);
+    for (uint8 direction = 0; direction < 8; ++direction)
+    {
+        float const angle = angleToBot + float(direction) * float(M_PI) / 4.f;
+        Position point = banner->GetPosition();
+        point.m_positionX += std::cos(angle) * IC_BANNER_APPROACH_RADIUS;
+        point.m_positionY += std::sin(angle) * IC_BANNER_APPROACH_RADIUS;
+        point.m_positionZ = bot->GetMap()->GetHeight(bot->GetPhaseMask(), point.m_positionX, point.m_positionY,
+            point.m_positionZ + 3.f, true, 9.f);
+        // Leave room for the final position to snap onto the navigation mesh.
+        if (point.m_positionZ > INVALID_HEIGHT && point.GetExactDist(banner) <= INTERACTION_DISTANCE - 0.75f &&
+            banner->IsAtInteractDistance(point, castRange - 0.75f) && ICLocalPathClear(bot, point, gates, 0.75f))
+            return point;
+    }
+    return std::nullopt;
 }
 
 bool ICBoardingPathClear(Creature* bot, Creature* vehicle, uint32 gates)
@@ -1213,22 +1233,24 @@ bool bot_ai::UpdateSiegeBattleground(uint32 diff)
                     destination = objective->GetFirstCollisionPosition(10.f, float(id % 5) * float(M_PI / 2));
                 objective = nullptr;
             }
-            if (!objective && !me->GetVehicle())
+            if (!me->GetVehicle())
             {
+                bool const hasAssignedBanner = objective != nullptr;
+                float bestDistance = objective ? me->GetExactDist(objective) : std::numeric_limits<float>::max();
                 for (uint8 i = 0; i < MAX_NODE_TYPES; ++i)
                 {
-                    if (nodes[i].faction != team && !ControlledBy(nodes[i], team))
+                    if (nodes[i].faction == team)
+                        continue;
+                    if (GameObject* banner = ic->GetBGObject(nodes[i].gameobject_type, true))
                     {
-                        if (GameObject* banner = ic->GetBGObject(nodes[i].gameobject_type, true))
+                        float const distance = me->GetExactDist(banner);
+                        bool const neutral = nodes[i].nodeState == NODE_STATE_UNCONTROLLED;
+                        if (ICPreferNearbyBanner(hasAssignedBanner, neutral, distance, bestDistance) &&
+                            banner->isSpawned() && me->InSamePhase(banner) && !banner->HasFlag(GO_FLAG_NOT_SELECTABLE) &&
+                            ICSegmentOpen(me->GetPositionX(), me->GetPositionY(), banner->GetPositionX(), banner->GetPositionY(), gates))
                         {
-                            if (banner->isSpawned() && me->InSamePhase(banner) && !banner->HasFlag(GO_FLAG_NOT_SELECTABLE) &&
-                                me->IsWithinDistInMap(banner, 25.f) && ICSegmentOpen(me->GetPositionX(), me->GetPositionY(),
-                                    banner->GetPositionX(), banner->GetPositionY(), gates))
-                            {
-                                objective = banner;
-                                destination = banner->GetPosition();
-                                break;
-                            }
+                            objective = banner;
+                            bestDistance = distance;
                         }
                     }
                 }
@@ -1304,7 +1326,30 @@ bool bot_ai::UpdateSiegeBattleground(uint32 diff)
         return true;
     if (!objective && me->IsInCombat())
         return false;
-    if (objective && me->IsWithinDistInMap(objective, INTERACTION_DISTANCE) && (!sa || me->IsWithinLOSInMap(objective)))
+    bool inCaptureRange = objective && me->IsWithinDistInMap(objective, INTERACTION_DISTANCE);
+    if (objective && !sa && me->GetExactDist(objective) <= IC_LOCAL_BANNER_RANGE)
+    {
+        if (SpellInfo const* opening = sSpellMgr->GetSpellInfo(OPEN_FLAG_BG))
+        {
+            // The spell uses the banner model bounds. Being near its centre is not sufficient.
+            float const castRange = opening->GetMaxRange(opening->IsPositive());
+            inCaptureRange = inCaptureRange && objective->IsAtInteractDistance(*me, castRange);
+            if (!inCaptureRange && !me->IsInCombat())
+                if (auto const approach = FindICBannerApproach(me, objective, gates, castRange))
+                {
+                    _siegeTravelNode = 0;
+                    _siegeMountTimer = 2500;
+                    if (me->IsMounted())
+                        DismountBot();
+                    Position current;
+                    if (!me->isMoving() || !me->GetMotionMaster()->GetDestination(current.m_positionX, current.m_positionY, current.m_positionZ) ||
+                        current.GetExactDist(&*approach) > 0.75f)
+                        me->GetMotionMaster()->MovePoint(607628, *approach, true);
+                    return false;
+                }
+        }
+    }
+    if (inCaptureRange && (!sa || me->IsWithinLOSInMap(objective)))
     {
         if (!objective->HasFlag(GO_FLAG_NOT_SELECTABLE))
         {

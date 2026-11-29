@@ -56,6 +56,7 @@
 #include "ObjectMgr.h"
 #include "TrainerSpellLevels.h"
 #include "PathGenerator.h"
+#include "MoveSplineInit.h"
 #include "PointMovementGenerator.h"
 #include "ScriptedGossip.h"
 #include "ScriptMgr.h"
@@ -6829,6 +6830,16 @@ uint32 bot_ai::_selectMountSpell() const
 void bot_ai::_updateMountedState()
 {
     if (IsBattlefieldBot() || IsCityRaidBot()) return; // Objective controller mounts for travel and dismounts at posts/combat.
+    if (IsCapitalPatrol())
+    {
+        if (GetBotStance() == DRUID_FLIGHT_FORM)
+            removeShapeshiftForm();
+        if (me->IsMounted())
+            DismountBot();
+        if (me->IsInCombat())
+            me->SetWalk(false);
+        return;
+    }
     bool aura = me->HasAuraType(SPELL_AURA_MOUNTED);
     bool mounted = me->IsMounted() && (_botclass != BOT_CLASS_ARCHMAGE || aura);
     bool template_fly = me->GetCreatureTemplate()->Movement.Flight != CreatureFlightMovementType::None;
@@ -6875,6 +6886,9 @@ void bot_ai::_updateMountedState()
 //STANDSTATE
 void bot_ai::_updateStandState() const
 {
+    if (_capitalServiceSitting && !me->IsInCombat() && !me->isMoving() &&
+        GameTime::GetGameTimeMS() - _capitalServiceAt < _capitalServiceDuration)
+        return;
     if (IAmFree())
     {
         if (CanSit() && !IsWanderer())
@@ -8659,10 +8673,22 @@ bool bot_ai::OnGossipHello(Player* player, uint32 /*option*/)
     if (!BotCfg::IsNpcBotModEnabled() || !(IsWanderer() ? BotCfg::IsWanderingClassEnabled(_botclass) : BotCfg::IsClassEnabled(_botclass)) ||
         IsTempBot() || me->IsInCombat() || CCed(me) || IsCasting() || IsDuringTeleport() ||
         HasBotCommandState(BOT_COMMAND_ISSUED_ORDER | BOT_COMMAND_NOGOSSIP) ||
-        (me->GetVehicle() && me->GetVehicle()->GetBase()->IsInCombat()) ||
-        (!player->IsGameMaster() && (IsWanderer() || me->IsSummon())))
+        (me->GetVehicle() && me->GetVehicle()->GetBase()->IsInCombat()))
     {
         player->PlayerTalkClass->SendCloseGossip();
+        return true;
+    }
+
+    bool const canInspect = player->IsGameMaster() || me->GetReactionTo(player) > REP_UNFRIENDLY;
+    if (canInspect)
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Inspect equipment", GOSSIP_SENDER_EQUIPMENT_LIST, GOSSIP_ACTION_INFO_DEF + 1);
+
+    if (!player->IsGameMaster() && (IsWanderer() || me->IsSummon()))
+    {
+        if (canInspect)
+            player->PlayerTalkClass->SendGossipMenu(GOSSIP_GREET_NEED_SMTH, me->GetGUID());
+        else
+            player->PlayerTalkClass->SendCloseGossip();
         return true;
     }
 
@@ -8703,7 +8729,7 @@ bool bot_ai::OnGossipHello(Player* player, uint32 /*option*/)
             gossipTextId = GOSSIP_GREET_NEED_SMTH;
     }
 
-    bool menus = false;
+    bool menus = canInspect;
 
     const uint32 player_guidlow = player->GetGUID().GetCounter();
     const bool shared_owner = _botData->owner != player_guidlow && HasSharedOwner(player_guidlow);
@@ -8951,6 +8977,43 @@ bool bot_ai::OnGossipSelect(Player* player, Creature* creature/* == me*/, uint32
         (me->GetVehicle() && me->GetVehicle()->GetBase()->IsInCombat()))
     {
         player->PlayerTalkClass->SendCloseGossip();
+        return true;
+    }
+
+    if (sender == GOSSIP_SENDER_EQUIPMENT_LIST)
+    {
+        player->PlayerTalkClass->SendCloseGossip();
+        if (me->IsInCombat() || IsDuringTeleport() || HasBotCommandState(BOT_COMMAND_NOGOSSIP) ||
+            (!player->IsGameMaster() && me->GetReactionTo(player) <= REP_UNFRIENDLY))
+            return true;
+
+        EquipmentInfo const* defaults = BotDataMgr::GetBotEquipmentInfo(me->GetEntry());
+        bool hasEquipment = false;
+        for (uint8 slot : NPCBots::index_array<uint8, BOT_INVENTORY_SIZE>)
+        {
+            Item const* item = _equips[slot];
+            if (!item)
+                continue;
+
+            hasEquipment = true;
+            // The text IDs include a separate label for relics in the ranged slot.
+            static_assert(BOT_TEXT_SLOT_MH + uint32(BOT_INVENTORY_SIZE) == BOT_TEXT_SLOT_NECK);
+            uint32 slotText = BOT_TEXT_SLOT_MH + slot + (slot >= BOT_SLOT_HEAD);
+            if (slot == BOT_SLOT_RANGED && item->GetTemplate()->InventoryType == INVTYPE_RELIC)
+                slotText = BOT_TEXT_SLOT_RELIC;
+
+            std::ostringstream msg;
+            msg << LocalizedNpcText(player, slotText) << ": ";
+            _AddItemLink(player, item, msg);
+            if (defaults && slot <= BOT_SLOT_RANGED && defaults->ItemEntry[slot] == item->GetEntry())
+                msg << " (" << LocalizedNpcText(player, BOT_TEXT_VISUALONLY) << ')';
+            BotWhisper(msg.view(), player);
+        }
+
+        if (!hasEquipment)
+            BotWhisper("No items equipped.", player);
+        if (defaults)
+            BotWhisper(Trinity::StringFormat("GS: {}", uint32(GetBotGearScores().first)), player);
         return true;
     }
 
@@ -9732,31 +9795,6 @@ bool bot_ai::OnGossipSelect(Player* player, Creature* creature/* == me*/, uint32
                     AddGossipItemFor(player, GOSSIP_ICON_CHAT, LocalizedNpcText(player, BOT_TEXT_UPDATE_VISUAL), GOSSIP_SENDER_MODEL_UPDATE, GOSSIP_ACTION_INFO_DEF + 1);
             }
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, LocalizedNpcText(player, BOT_TEXT_BACK), 1, GOSSIP_ACTION_INFO_DEF + 1);
-
-            break;
-        }
-        case GOSSIP_SENDER_EQUIPMENT_LIST: //list inventory
-        {
-            //if (action - GOSSIP_ACTION_INFO_DEF != BOT_SLOT_NONE)
-            //    break;
-
-            EquipmentInfo const* einfo = BotDataMgr::GetBotEquipmentInfo(me->GetEntry());
-            for (auto slot : NPCBots::index_array<uint8, BOT_INVENTORY_SIZE>)
-            {
-                Item const* item = _equips[slot];
-                if (!item) continue;
-                std::ostringstream msg;
-                _AddItemLink(player, item, msg/*, false*/);
-                //uncomment if needed
-                //msg << " in slot " << uint32(i) << " (" << _getNameForSlot(i + 1) << ')';
-                if (slot <= BOT_SLOT_RANGED && einfo->ItemEntry[slot] == item->GetEntry())
-                    msg << " |cffe6cc80|h[!" << LocalizedNpcText(player, BOT_TEXT_VISUALONLY) << "!]|h|r";
-                BotWhisper(msg.view(), player);
-            }
-
-            std::ostringstream msg2;
-            msg2 << "GS: " << uint32(GetBotGearScores().first);
-            BotWhisper(msg2.view(), player);
 
             break;
         }
@@ -20099,6 +20137,7 @@ void bot_ai::Evade()
 {
     if (IsSiegeBattlegroundBot() || IsBattlefieldBot() || IsCityRaidBot())
         return; // Objective routing owns idle movement, including after combat.
+    bool const capital = _travel_node_cur && IsCapitalPatrol();
     if (_atHome && !_evadeMode)
         return;
     if (evadeDelayTimer > lastdiff)
@@ -20126,8 +20165,16 @@ void bot_ai::Evade()
     if (HasBotCommandState(BOT_COMMAND_MASK_UNMOVING))
         return;
 
+    if (_capitalServiceNode)
+    {
+        if (_capitalServiceSitting && me->IsSitState())
+            me->SetStandState(UNIT_STAND_STATE_STAND);
+        _capitalServiceNode = 0;
+        _capitalServiceSitting = false;
+    }
+
     //delay evade
-    if (evadeDelayTimer == 0 && me->GetMap()->GetEntry()->IsContinent())
+    if (!capital && evadeDelayTimer == 0 && me->GetMap()->GetEntry()->IsContinent())
     {
         evadeDelayTimer = 5000;
         return;
@@ -20137,7 +20184,7 @@ void bot_ai::Evade()
     Position pos;
     GetHomePosition(mapid, &pos);
 
-    float dist = me->GetExactDist2d(pos);
+    float dist = capital ? me->GetExactDist(pos) : me->GetExactDist2d(pos);
 
     if (IsWanderer())
     {
@@ -20186,10 +20233,15 @@ void bot_ai::Evade()
         {
             ++_evadeCount;
 
-            float const arrivalDistance = _travel_node_cur && _travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL)
+            float const arrivalDistance = capital
                 ? 4.f : (me->GetMap()->GetEntry()->IsContinent() ? 15.f : INTERACTION_DISTANCE);
             if (dist > arrivalDistance)
             {
+                if (capital)
+                {
+                    MoveAlongCapitalRoute(pos);
+                    return;
+                }
                 if (_travel_node_last && _travel_node_last->HasFlag(BotWPFlags::BOTWP_FLAG_MOVEMENT_FORCE_JUMP_BEGIN) &&
                     _travel_node_cur && _travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_MOVEMENT_FORCE_JUMP_END) &&
                     me->GetDistance(*_travel_node_last) < 10.0f)
@@ -20226,8 +20278,7 @@ void bot_ai::Evade()
             else if (IsWanderer())
             {
                 OnWanderNodeReached();
-                if (_travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_SERVICE))
-                    me->SetFacingTo(_travel_node_cur->GetOrientation());
+                _capitalAttempts = 0;
 
                 if (_dynamicWanderZone && _recentTravelNodes.front() != _travel_node_cur->GetWPId())
                 {
@@ -20245,6 +20296,12 @@ void bot_ai::Evade()
 
                 if (nextNode == _travel_node_cur)
                 {
+                    if (capital)
+                    {
+                        _evadeCount = 0;
+                        evadeDelayTimer = 2500;
+                        return;
+                    }
                     //same node: mill about
                     float cangle = Position::NormalizeOrientation(me->GetRelativeAngle(nextNode) + frand(float(-M_PI_2), float(M_PI_2)));
                     float cdist = nextNode->HasFlag(BotWPFlags::BOTWP_FLAG_INTERACTION_MILL_RADIUS) ? frand(INTERACTION_DISTANCE * 0.25f, INTERACTION_DISTANCE) : frand(8.0f, 15.0f);
@@ -20275,7 +20332,17 @@ void bot_ai::Evade()
                     homepos.Relocate(x, y, z, o);
                     me->SetHomePosition(homepos);
                     if (me->GetMap()->GetEntry()->IsContinent())
+                    {
                         evadeDelayTimer = urand(_travel_node_cur->GetWaitTime().first, _travel_node_cur->GetWaitTime().second);
+                        if (capital)
+                        {
+                            uint32 const partner = GetCapitalPartner();
+                            if (partner)
+                                evadeDelayTimer = _travel_node_cur->GetWaitTime().first + (me->GetEntry() > partner ? 1300 : 0);
+                            if (_travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_SERVICE))
+                                evadeDelayTimer = StopAtCapitalService(*_travel_node_cur, evadeDelayTimer);
+                        }
+                    }
                     else
                     {
                         if (_travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_OPTIONAL_PICKUP) && !IsCasting())
@@ -20313,6 +20380,159 @@ void bot_ai::Evade()
     me->SetFacingTo(pos.GetOrientation());
     me->SetFaction(me->GetCreatureTemplate()->faction);
 }
+bool bot_ai::IsCapitalPatrol() const
+{
+    using namespace NPCBots::DynamicZone;
+    return GetCapitalFaction(_dynamicWanderMap, _dynamicWanderZone) != CapitalFaction::None;
+}
+
+uint32 bot_ai::GetCapitalPartner() const
+{
+    using namespace NPCBots::DynamicZone;
+    uint32 const now = GameTime::GetGameTimeMS();
+    if (!_capitalPartner || now - _capitalPairedAt >= CapitalPairMs || me->IsInCombat())
+        return 0;
+    Creature const* other = BotDataMgr::FindBot(_capitalPartner);
+    if (!other || !other->IsInWorld() || !other->IsAlive() || other->GetMap() != me->GetMap() ||
+        other->IsInCombat() || me->GetExactDistSq(other) > 24.f * 24.f)
+        return 0;
+    bot_ai const* ai = other->GetBotAI();
+    return ai && ai->_capitalPartner == me->GetEntry() && now - ai->_capitalPairedAt < CapitalPairMs ? _capitalPartner : 0;
+}
+
+void bot_ai::SetCapitalPartner(uint32 entry)
+{
+    _capitalPartner = entry;
+    _capitalPairedAt = GameTime::GetGameTimeMS();
+}
+
+bot_ai::CapitalPatrolStatus bot_ai::GetCapitalPatrolStatus() const
+{
+    using namespace NPCBots::DynamicZone;
+    bool const recent = _capitalBlockedTo && GameTime::GetGameTimeMS() - _capitalBlockedAt < CapitalRouteRetryMs;
+    return {_travel_node_last ? _travel_node_last->GetWPId() : 0, _travel_node_cur ? _travel_node_cur->GetWPId() : 0,
+        recent ? _capitalBlockedFrom : 0, recent ? _capitalBlockedTo : 0, GetCapitalPartner()};
+}
+
+bool bot_ai::IsCapitalServiceFull(WanderNode const& node) const
+{
+    using namespace NPCBots::DynamicZone;
+    float const range = me->GetExactDist(node) + 12.f;
+    if (range > 75.f)
+        return false;
+    uint32 const now = GameTime::GetGameTimeMS();
+    auto visiting = [this, &node, now](Creature const* bot) {
+        if (bot == me || !bot->IsAlive() || bot->IsInCombat() || !bot->IsInDist(&node, 12.f))
+            return false;
+        bot_ai const* ai = bot->GetBotAI();
+        return ai && ai->_capitalServiceNode == node.GetWPId() && now - ai->_capitalServiceAt < ai->_capitalServiceDuration;
+    };
+    std::list<Creature*> visitors;
+    Bcore::CreatureListSearcher searcher(me, visitors, visiting);
+    Cell::VisitAllObjects(me, searcher, range);
+    return visitors.size() >= CapitalServiceCapacity;
+}
+
+uint32 bot_ai::StopAtCapitalService(WanderNode const& node, uint32 wait)
+{
+    if (IsCapitalServiceFull(node))
+        return 750;
+    me->SetFacingTo(node.GetOrientation());
+    _capitalServiceNode = node.GetWPId();
+    _capitalServiceAt = GameTime::GetGameTimeMS();
+    _capitalServiceDuration = wait;
+    if (std::string_view(node.GetName()).starts_with("Capital service: Inn - "))
+    {
+        if (urand(0, 1) && me->IsStandState() && CanSit() && !me->IsInCombat())
+        {
+            me->SetStandState(UNIT_STAND_STATE_SIT);
+            _capitalServiceSitting = true;
+        }
+        else
+            me->HandleEmoteCommand(EMOTE_ONESHOT_WAVE);
+    }
+    return wait;
+}
+
+void bot_ai::MoveAlongCapitalRoute(Position const& destination)
+{
+    using namespace NPCBots::DynamicZone;
+    auto move = [this](Position const& target, bool walk, bool checkZone) {
+        if (me->GetExactDistSq(target) <= 16.f)
+            return true;
+        Map* map = me->GetMap();
+        map->LoadGrid(target.GetPositionX(), target.GetPositionY());
+        PathGenerator path(me);
+        path.SetUseStraightPath(true);
+        if (!path.CalculatePath(target.GetPositionX(), target.GetPositionY(), target.GetPositionZ()) ||
+            !(path.GetPathType() & PATHFIND_NORMAL) ||
+            (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH | PATHFIND_SHORT | PATHFIND_INCOMPLETE)) ||
+            path.GetPath().size() < 2 || target.GetExactDistSq(Vector3ToPosition(path.GetEndPosition())) > 16.f)
+            return false;
+        if (checkZone)
+        {
+            auto const& points = path.GetPath();
+            for (std::size_t i = 1; i < points.size(); ++i)
+            {
+                G3D::Vector3 const center = (points[i - 1] + points[i]) * 0.5f;
+                if (map->GetZoneId(me->GetPhaseMask(), center.x, center.y, center.z + 0.25f) != _dynamicWanderZone)
+                    return false;
+            }
+        }
+        me->SetWalk(walk);
+        me->GetMotionMaster()->LaunchMoveSpline([points = path.GetPath(), walk](Movement::MoveSplineInit& init) {
+            init.MovebyPath(points);
+            init.SetWalk(walk);
+        });
+        return true;
+    };
+
+    bool const progressed = !_capitalAttempts || me->GetExactDistSq(_capitalLastProgress) >= 4.f;
+    if (progressed)
+        _capitalLastProgress.Relocate(me);
+    _capitalAttempts = CapitalMoveAttempts(_capitalAttempts, progressed);
+    if (_capitalAttempts < 3)
+    {
+        bool const onLongRoute = _travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_CONNECTOR) && !GetCapitalPartner();
+        evadeDelayTimer = move(destination, !onLongRoute, false) ? 1500 : 3000;
+        return;
+    }
+
+    _capitalBlockedFrom = _travel_node_last ? _travel_node_last->GetWPId() : 0;
+    _capitalBlockedTo = _travel_node_cur->GetWPId();
+    _capitalBlockedAt = GameTime::GetGameTimeMS();
+    SetCapitalPartner(0);
+    _capitalAttempts = 0;
+
+    std::vector<WanderNode const*> reachable;
+    WanderNode::DoForAllZoneWPs(_dynamicWanderZone, [&](WanderNode const* node) {
+        auto const [min, max] = node->GetLevels();
+        if (node != _travel_node_cur && node->GetMapId() == _dynamicWanderMap &&
+            node->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL) && !node->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_SERVICE) &&
+            (UsesCapitalConnectors(me->GetEntry()) || !node->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_CONNECTOR)) &&
+            CanTravelAtLevel(_baseLevel ? _baseLevel : me->GetLevel(), min, max) &&
+            IsWanderNodeAvailableForBotFaction(node, me->GetFaction(), false) && me->GetExactDistSq(node) < 95.f * 95.f)
+            reachable.push_back(node);
+    });
+    std::ranges::sort(reachable, {}, [this](WanderNode const* node) {
+        return node == _travel_node_last ? -1.f : me->GetExactDistSq(node);
+    });
+    for (std::size_t i = 0; i < std::min<std::size_t>(reachable.size(), 6); ++i)
+    {
+        WanderNode const* escape = reachable[i];
+        if (!move(*escape, true, true))
+            continue;
+        _travel_node_last = nullptr;
+        _travel_node_cur = escape;
+        homepos.Relocate(escape);
+        me->SetHomePosition(homepos);
+        _evadeCount = 0;
+        evadeDelayTimer = 1500;
+        return;
+    }
+    evadeDelayTimer = 3000;
+}
+
 void bot_ai::GetNextEvadeMovePoint(Position& pos, bool& use_path) const
 {
     //const uint8 evade_jump_threshold = me->HasUnitMovementFlag(MOVEMENTFLAG_SWIMMING) ? 50 : 25;
@@ -20717,13 +20937,24 @@ WanderNode const* bot_ai::GetNextWanderNode(Position const* fromPos, uint8 lvl, 
     }
 
     NodeLinkList llinks;
+    uint32 const partner = capital ? GetCapitalPartner() : 0;
+    bool const avoidingLink = capital && _capitalBlockedTo && _capitalBlockedFrom == _travel_node_cur->GetWPId() &&
+        GameTime::GetGameTimeMS() - _capitalBlockedAt < NPCBots::DynamicZone::CapitalRouteRetryMs;
     for (auto const& wpl : _travel_node_cur->GetLinks())
     {
-        if (IsWanderNodeAvailableForBotFaction(wpl.wp, faction, false) && node_viable(wpl.wp, lvl))
+        if (IsWanderNodeAvailableForBotFaction(wpl.wp, faction, false) && node_viable(wpl.wp, lvl) &&
+            (!avoidingLink || wpl.Id() != _capitalBlockedTo) &&
+            (!capital || !wpl.wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_SERVICE) || (!partner && !IsCapitalServiceFull(*wpl.wp))))
             llinks.push_back(&wpl);
     }
     if (llinks.size() > 1 && _travel_node_last && !_travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAN_BACKTRACK_FROM))
         std::erase_if(llinks, [this](WanderNodeLink const* wpl) { return wpl->wp == _travel_node_last; });
+    if (partner && !llinks.empty())
+    {
+        llinks.sort([](auto const* a, auto const* b) { return a->Id() < b->Id(); });
+        std::size_t const choice = (_travel_node_cur->GetWPId() ^ std::min(partner, me->GetEntry())) % llinks.size();
+        return (*std::next(llinks.begin(), choice))->wp;
+    }
     if (_dynamicWanderZone && llinks.size() > 1 && !_travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAN_BACKTRACK_FROM))
     {
         bool const weighted = std::ranges::any_of(llinks, [](auto const* link) { return link->weight > 0; });
@@ -20739,6 +20970,8 @@ WanderNode const* bot_ai::GetNextWanderNode(Position const* fromPos, uint8 lvl, 
         WanderNodeLink const* wpl = llinks.size() == 1u ? llinks.front() : *Bcore::Containers::SelectRandomWeightedContainerElement(llinks, LinkWeightExtractor());
         return wpl->wp;
     }
+    if (capital)
+        return _travel_node_cur;
 
     //Overleveled or died: no viable nodes in reach, find one for teleport
     WanderNode::DoForAllWPs([&node_viable, &nlinks, lvl = lvl, fac = faction](WanderNode const* wp) {

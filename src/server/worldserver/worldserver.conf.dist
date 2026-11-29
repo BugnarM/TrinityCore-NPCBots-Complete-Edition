@@ -4858,10 +4858,10 @@ NpcBot.WanderingBots.TankInterceptRange = 30.0
 #    NpcBot.Wanderer.ShareKillDistance
 #        Description: Maximum distance in yards from a creature killed by a free NPCBot
 #                     to the nearest eligible friendly player for kill credit, XP, and loot rights.
-#                     Automatic quest loot also checks MaxGroupXPDistance.
-#        Default:     50.0 (0 disables sharing)
+#                     The credited player can also auto-collect eligible quest loot at this distance.
+#        Default:     120.0 (0 disables sharing)
 
-NpcBot.Wanderer.ShareKillDistance = 50.0
+NpcBot.Wanderer.ShareKillDistance = 120.0
 
 #
 #    NpcBot.WanderingBots.KillReward.Money
@@ -5174,6 +5174,7 @@ CityRaid.Reward.Seconds = 180
 #
 #    QuestLoot.AutoCollect
 #        Description: Collect eligible creature quest drops on kill, within MaxGroupXPDistance.
+#                     NpcBot.Wanderer.ShareKillDistance can extend the range for the credited player.
 #                     Items that follow group loot rules and items that do not fit stay on the corpse.
 #        Default:     1 - Enabled
 #                     0 - Disabled

@@ -52,6 +52,13 @@
 
 namespace CityRaidConstants
 {
+    constexpr std::array<std::array<char const*, NPCBots::CityRaid::CheckpointCount>, CITY_RAID_COUNT> StageNames{{
+        {"Entrance", "Valley of Heroes Bridge", "Valley of Heroes Court", "Trade District Arch", "Trade District",
+            "Canal Bridge", "Old Town", "Keep Ramp", "Keep Courtyard", "Throne Corridor", "Varian's Throne"},
+        {"Gates Staging", "Front Gate", "Valley of Strength Plaza", "Valley of Strength", "The Drag Tunnel",
+            "The Drag", "Valley of Wisdom Junction", "Valley of Wisdom Alley", "Grommash Hold Courtyard", "Grommash Hold Entrance", "Thrall's Throne"}
+    }};
+
     struct BotRoleProfile
     {
         uint8 botClass;
@@ -234,6 +241,7 @@ struct RaidRuntime
     std::atomic<bool> BossKilled{false};
     std::atomic<uint32> PathTokens{0};
     std::atomic<uint32> FieldRevives{0};
+    std::array<std::atomic<uint32>, Tactics::CheckpointCount> AttackersFallen{};
     // All controllers for this raid run serially on the same continent map.
     // Separate query storage avoids changing the core's global 1024-node budget.
     std::unique_ptr<dtNavMeshQuery> Navigation;
@@ -284,6 +292,15 @@ public:
     {
         if (action == Tactics::RecordFieldResurrection && GetData(Tactics::FieldResurrection))
             _runtime->FieldRevives.fetch_add(1, std::memory_order_relaxed);
+    }
+    void JustDied(Unit*) override
+    {
+        if (!GetData(Tactics::FieldResurrection))
+            return;
+        auto const nearest = std::ranges::min_element(_cfg.Waypoints, {}, [this](Position const& point) { return me->GetExactDistSq(point); });
+        auto const index = std::size_t(nearest - _cfg.Waypoints.begin());
+        if (index < _runtime->AttackersFallen.size())
+            _runtime->AttackersFallen[index].fetch_add(1, std::memory_order_relaxed);
     }
     bool CanAIAttack(Unit const* target) const override
     {
@@ -1089,15 +1106,20 @@ private:
                     Position const& checkpoint = _cfg.Waypoints[i];
                     if (std::abs(bot->GetPositionZ() - checkpoint.GetPositionZ()) < 12.f &&
                         bot->GetExactDist2d(&checkpoint) < 32.f)
-                        _progress.RecordArrival(i, member.Index);
+                        _progress.RecordArrival(i, member.Index, _elapsed);
                 }
+    }
+    uint32 SupportingPlayers() const
+    {
+        return uint32(std::ranges::count_if(_participants, [](auto const& credit) { return credit.second >= 5; }));
     }
     void RecordOutcome(Tactics::Outcome outcome)
     {
         if (_outcomeRecorded)
             return;
         _outcomeRecorded = true;
-        WorldDatabase.PExecute(
+        auto transaction = WorldDatabase.BeginTransaction();
+        transaction->PAppend(
             "INSERT INTO npcbot_city_raid_history (event_id, outcome, elapsed_ms, field_revives, attacker_graveyard, defender_graveyard, "
             "wp0, wp1, wp2, wp3, wp4, wp5, wp6, wp7, wp8, wp9, wp10) "
             "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
@@ -1105,6 +1127,13 @@ private:
             _attackerGraveyard, _defenderGraveyard, _progress.Count(0), _progress.Count(1), _progress.Count(2),
             _progress.Count(3), _progress.Count(4), _progress.Count(5), _progress.Count(6), _progress.Count(7),
             _progress.Count(8), _progress.Count(9), _progress.Count(10));
+        transaction->PAppend("INSERT INTO npcbot_city_raid_diagnostics (run_id, supporting_players) VALUES (LAST_INSERT_ID(), {})",
+            SupportingPlayers());
+        for (unsigned i = 0; i < Tactics::CheckpointCount; ++i)
+            transaction->PAppend("INSERT INTO npcbot_city_raid_stage_history (run_id, waypoint, first_arrival_ms, attacker_deaths) "
+                "VALUES (LAST_INSERT_ID(), {}, NULLIF({}, 0), {})", i, _progress.firstArrivalMs[i],
+                _runtime->AttackersFallen[i].load(std::memory_order_relaxed));
+        WorldDatabase.CommitTransaction(std::move(transaction));
     }
     CityRaidConfig const& _cfg;
     CityRaidType _type;
@@ -1136,6 +1165,29 @@ void CityRaidInstance::ShowStatus(ChatHandler* handler) const
         handler->PSendSysMessage("  Unique arrivals at waypoints 6-10: %u / %u / %u / %u / %u",
             count(6), count(7), count(8), count(9), count(10));
     };
+    auto showStageDetails = [handler, this](auto arrival, auto casualties) {
+        auto const& names = CityRaidConstants::StageNames[_type];
+        unsigned mostFallen = 0;
+        unsigned peakStage = 0;
+        for (unsigned i = 0; i < Tactics::CheckpointCount; ++i)
+        {
+            auto const elapsed = arrival(i);
+            auto const deaths = casualties(i);
+            if (!elapsed && !deaths)
+                continue;
+            if (elapsed)
+                handler->PSendSysMessage("    WP%u %s - first arrival %.1fs, attacker deaths %u", i, names[i], elapsed / 1000.0, deaths);
+            else
+                handler->PSendSysMessage("    WP%u %s - no arrival recorded, attacker deaths %u", i, names[i], deaths);
+            if (deaths > mostFallen)
+            {
+                mostFallen = deaths;
+                peakStage = i;
+            }
+        }
+        if (mostFallen)
+            handler->PSendSysMessage("    Most attacker deaths near %s (%u)", names[peakStage], mostFallen);
+    };
     if (_runtime)
     {
         unsigned alive = 0;
@@ -1146,6 +1198,9 @@ void CityRaidInstance::ShowStatus(ChatHandler* handler) const
         handler->PSendSysMessage("  Alive %u/%zu | field resurrections %u | graveyard attackers %u, defenders %u",
             alive, _attackers.size(), _runtime->FieldRevives.load(std::memory_order_relaxed), _attackerGraveyard, _defenderGraveyard);
         showCheckpoints([this](unsigned i) { return _progress.Count(i); });
+        handler->PSendSysMessage("  Live player support - %u participating attackers", SupportingPlayers());
+        showStageDetails([this](unsigned i) { return _progress.firstArrivalMs[i]; },
+            [this](unsigned i) { return _runtime->AttackersFallen[i].load(std::memory_order_relaxed); });
     }
 
     auto summary = WorldDatabase.PQuery("SELECT COUNT(CASE WHEN outcome = 1 THEN 1 END), COUNT(CASE WHEN outcome = 2 THEN 1 END), "
@@ -1169,14 +1224,49 @@ void CityRaidInstance::ShowStatus(ChatHandler* handler) const
     handler->PSendSysMessage("  History field resurrections %llu | graveyard attackers %llu, defenders %llu",
         static_cast<unsigned long long>(totals[3].GetUInt64()), static_cast<unsigned long long>(totals[4].GetUInt64()),
         static_cast<unsigned long long>(totals[5].GetUInt64()));
+    if (auto support = WorldDatabase.PQuery("SELECT d.supporting_players > 0 AS supported, "
+        "COUNT(CASE WHEN h.outcome = 1 THEN 1 END), COUNT(*) "
+        "FROM npcbot_city_raid_history h JOIN npcbot_city_raid_diagnostics d ON d.run_id = h.id "
+        "WHERE h.event_id = {} AND h.outcome IN (1, 2) GROUP BY supported ORDER BY supported", _cfg.EventId))
+    {
+        do
+        {
+            Field* group = support->Fetch();
+            handler->PSendSysMessage("  %s - leader defeated in %llu/%llu raids",
+                group[0].GetUInt8() ? "With player support" : "Without player support",
+                static_cast<unsigned long long>(group[1].GetUInt64()), static_cast<unsigned long long>(group[2].GetUInt64()));
+        } while (support->NextRow());
+    }
     if (auto last = WorldDatabase.PQuery("SELECT outcome, elapsed_ms, field_revives, attacker_graveyard, defender_graveyard, "
-        "wp0, wp1, wp2, wp3, wp4, wp5, wp6, wp7, wp8, wp9, wp10 FROM npcbot_city_raid_history WHERE event_id = {} ORDER BY id DESC LIMIT 1", _cfg.EventId))
+        "wp0, wp1, wp2, wp3, wp4, wp5, wp6, wp7, wp8, wp9, wp10, h.id, d.supporting_players "
+        "FROM npcbot_city_raid_history h LEFT JOIN npcbot_city_raid_diagnostics d ON d.run_id = h.id "
+        "WHERE h.event_id = {} ORDER BY h.id DESC LIMIT 1", _cfg.EventId))
     {
         static constexpr char const* outcomes[]{"stopped", "leader defeated", "repelled"};
         Field* row = last->Fetch();
         handler->PSendSysMessage("  Last raid %s after %us | field %u | graveyard attackers %u, defenders %u",
             outcomes[std::min<uint8>(row[0].GetUInt8(), 2)], row[1].GetUInt32() / 1000, row[2].GetUInt32(), row[3].GetUInt32(), row[4].GetUInt32());
         showCheckpoints([row](unsigned i) { return unsigned(row[5 + i].GetUInt8()); });
+        if (!row[17].IsNull())
+        {
+            handler->PSendSysMessage("  Last raid player support - %u participating attackers", row[17].GetUInt32());
+            if (auto stages = WorldDatabase.PQuery("SELECT waypoint, first_arrival_ms, attacker_deaths "
+                "FROM npcbot_city_raid_stage_history WHERE run_id = {}", row[16].GetUInt64()))
+            {
+                std::array<uint32, Tactics::CheckpointCount> times{}, deaths{};
+                do
+                {
+                    Field* stage = stages->Fetch();
+                    unsigned i = stage[0].GetUInt8();
+                    if (i < times.size())
+                    {
+                        times[i] = stage[1].IsNull() ? 0 : stage[1].GetUInt32();
+                        deaths[i] = stage[2].GetUInt32();
+                    }
+                } while (stages->NextRow());
+                showStageDetails([&](unsigned i) { return times[i]; }, [&](unsigned i) { return deaths[i]; });
+            }
+        }
     }
 }
 

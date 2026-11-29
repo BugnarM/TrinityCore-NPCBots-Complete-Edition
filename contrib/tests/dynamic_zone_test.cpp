@@ -44,6 +44,9 @@ int main()
             "Disabled zones do not consume a slot and an odd remainder is deterministic");
         Require(UsesCapitalConnectors(101) == false && UsesCapitalConnectors(102) && UsesCapitalConnectors(103) == false,
             "Inter-district routes are available to a stable subset of the patrols");
+        Require(CapitalMoveAttempts(0, true) == 1 && CapitalMoveAttempts(1, false) == 2 &&
+            CapitalMoveAttempts(2, false) == 3 && CapitalMoveAttempts(3, true) == 1,
+            "Patrols wait for repeated attempts and reset after real progress");
         Require(InScope(1, 40, 0, 0), "Manual wanderers retain unrestricted movement");
         Require(InScope(0, 40, 0, 40), "Dynamic bot can move inside home zone on map zero");
         Require(!InScope(1, 40, 0, 40), "Dynamic bot cannot change continent");

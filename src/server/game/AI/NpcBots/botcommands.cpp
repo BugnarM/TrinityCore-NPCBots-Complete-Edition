@@ -780,12 +780,20 @@ public:
             if (GetCapitalFaction(pop.mapId, pop.zoneId) == CapitalFaction::None || (zoneId && pop.zoneId != *zoneId))
                 continue;
             found = true;
-            handler->PSendSysMessage("%s [%u] - %zu/%u patrols, %u players", pop.zoneName.c_str(), pop.zoneId,
-                pop.activeBots.size(), pop.target, pop.players);
+            handler->PSendSysMessage("%s [%u] - %zu/%u patrols, %u players, %u pairs", pop.zoneName.c_str(), pop.zoneId,
+                pop.activeBots.size(), pop.target, pop.players, pop.patrolPairs);
             for (auto const& district : pop.patrolDistricts)
                 handler->PSendSysMessage("  %s - %u bots, %u stalled, peak %u within %.0f yd%s", district.name.c_str(), district.bots,
                     district.stalled, district.peakNearby, CapitalSpacing,
                     district.peakNearby > CapitalNearbyLimit ? " (crowded)" : "");
+            for (auto const& issue : pop.patrolIssues)
+            {
+                auto const* from = issue.from ? WanderNode::FindInMapWPs(pop.mapId, issue.from) : nullptr;
+                auto const* to = WanderNode::FindInMapWPs(pop.mapId, issue.to);
+                handler->PSendSysMessage("  Bot %u %s WP%u (%s) -> WP%u (%s)", issue.botEntry,
+                    issue.avoiding ? "reported a blockage on" : "stalled on", issue.from, from ? from->GetName().c_str() : "start",
+                    issue.to, to ? to->GetName().c_str() : "unknown");
+            }
         }
         if (!found)
             handler->SendSysMessage("No matching capital patrols were active at the last scan.");

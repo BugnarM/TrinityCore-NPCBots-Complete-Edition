@@ -118,6 +118,13 @@ int main(int argc, char** argv)
         }
         for (unsigned count : counts) Check(count >= 5, "IC does not cover all five strategic nodes");
     }
+    Check(ICPreferNearbyBanner(true, true, 4.f, 180.f), "IC ignored the neutral banner next to a bot with a distant assignment");
+    Check(ICPreferNearbyBanner(true, true, IC_LOCAL_BANNER_RANGE, 180.f), "IC skipped a neutral banner at the local range limit");
+    Check(!ICPreferNearbyBanner(true, true, IC_LOCAL_BANNER_RANGE + 0.1f, 180.f), "IC diverted a squad to a distant neutral banner");
+    Check(!ICPreferNearbyBanner(true, false, 4.f, 180.f), "IC replaced a squad objective with an enemy banner in passing");
+    Check(!ICPreferNearbyBanner(true, true, 4.f, 3.f), "IC abandoned a closer banner");
+    Check(ICPreferNearbyBanner(false, false, 14.f, 25.f) && !ICPreferNearbyBanner(false, true, 26.f, 180.f),
+        "IC fallback did not choose the nearest available banner within range");
     for (unsigned id = 0; id < 40; ++id)
         Check(!SACaptureScout(id) || !SiegeEscortMember(id), "a capture runner was assigned to a convoy");
     Check(!SAReinforceOtherLane(1.f, 1.f), "an idle lane pulled the defender reserves");

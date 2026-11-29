@@ -36,6 +36,8 @@
 #include "GameTime.h"
 #include "GossipDef.h"
 #include "Group.h"
+#include "Item.h"
+#include "ItemGossipScript.h"
 #include "Language.h"
 #include "Log.h"
 #include "MapManager.h"
@@ -89,12 +91,24 @@ void WorldSession::HandleRepopRequest(WorldPackets::Misc::RepopRequest& /*packet
 
 void WorldSession::HandleGossipSelectOptionOpcode(WorldPackets::NPC::GossipSelectOption& packet)
 {
-    if (!_player->PlayerTalkClass->GetGossipMenu().GetItem(packet.GossipIndex))
+    GossipMenu const& menu = _player->PlayerTalkClass->GetGossipMenu();
+    if (!menu.GetItem(packet.GossipIndex))
         return;
 
     // Prevent cheating on C++ scripted menus
-    if (_player->PlayerTalkClass->GetGossipMenu().GetSenderGUID() != packet.GossipUnit)
+    if (menu.GetSenderGUID() != packet.GossipUnit)
         return;
+
+    if (packet.GossipUnit.IsItem())
+    {
+        Item* item = _player->GetItemByGuid(packet.GossipUnit);
+        if (!item || item->GetOwnerGUID() != _player->GetGUID() || !Player::IsInventoryPos(item->GetPos()) ||
+            _player->GetUseableItemByPos(item->GetBagSlot(), item->GetSlot()) != item || _player->CanUseItem(item) != EQUIP_ERR_OK ||
+            _player->IsBeingTeleported() || menu.GetMenuId() != packet.GossipID || !packet.PromotionCode.empty() ||
+            !ItemGossipScript::DispatchSelection(_player, item, packet.GossipIndex))
+            _player->PlayerTalkClass->SendCloseGossip();
+        return;
+    }
 
     Creature* unit = nullptr;
     GameObject* go = nullptr;

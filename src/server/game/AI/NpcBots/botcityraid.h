@@ -26,11 +26,16 @@ constexpr unsigned CheckpointCount = 11;
 struct RaidProgress
 {
     std::array<std::uint64_t, CheckpointCount> arrivals{};
+    std::array<std::uint32_t, CheckpointCount> firstArrivalMs{};
 
-    void RecordArrival(unsigned checkpoint, unsigned attacker)
+    void RecordArrival(unsigned checkpoint, unsigned attacker, std::uint32_t elapsed = 0)
     {
         if (checkpoint < arrivals.size() && attacker < AttackerCount)
+        {
+            if (!arrivals[checkpoint])
+                firstArrivalMs[checkpoint] = std::max(1u, elapsed);
             arrivals[checkpoint] |= std::uint64_t(1) << attacker;
+        }
     }
 
     unsigned Count(unsigned checkpoint) const { return std::popcount(arrivals[checkpoint]); }

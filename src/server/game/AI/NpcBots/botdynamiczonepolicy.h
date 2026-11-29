@@ -56,6 +56,14 @@ constexpr unsigned ZoneTeamTarget(CapitalFaction faction, unsigned target)
 inline constexpr float CapitalSpacing = 55.f;
 inline constexpr unsigned CapitalNearbyLimit = 2;
 inline constexpr unsigned CapitalStallMs = 45000;
+inline constexpr unsigned CapitalRouteRetryMs = 120000;
+inline constexpr unsigned CapitalServiceCapacity = 2;
+inline constexpr unsigned CapitalPairMs = 90000;
+
+constexpr unsigned CapitalMoveAttempts(unsigned previous, bool progressed)
+{
+    return progressed ? 1u : std::min(3u, previous + 1);
+}
 
 constexpr bool UsesCapitalConnectors(std::uint32_t botEntry)
 {

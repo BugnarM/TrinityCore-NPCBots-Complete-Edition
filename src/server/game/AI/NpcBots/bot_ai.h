@@ -213,6 +213,12 @@ public:
     bool IsWanderer() const { return _wanderer; }
     void SetWanderer(bool wander = true);
     void SetDynamicWanderZone(WanderNode const* spawn);
+    struct CapitalPatrolStatus
+    {
+        uint32 from = 0, to = 0, blockedFrom = 0, blockedTo = 0, partner = 0;
+    };
+    CapitalPatrolStatus GetCapitalPatrolStatus() const;
+    void SetCapitalPartner(uint32 entry);
     static bool IsWanderNodeAvailableForBotFaction(WanderNode const* wp, uint32 factionTemplateId, bool teleport, bool spawn = false);
     WanderNode const* GetClosestWanderNode() const;
     WanderNode const* GetNextWanderNode(Position const* fromPos, uint8 lvl, bool random) const;
@@ -679,6 +685,11 @@ private:
     void _calculatePos(Unit const* followUnit, Position& pos, float* speed = nullptr) const;
     uint32 _selectMountSpell() const;
     void _updateMountedState();
+    bool IsCapitalPatrol() const;
+    bool IsCapitalServiceFull(WanderNode const& node) const;
+    uint32 StopAtCapitalService(WanderNode const& node, uint32 wait);
+    void MoveAlongCapitalRoute(Position const& destination);
+    uint32 GetCapitalPartner() const;
     void _updateStandState() const;
     void _updateRations();
     void _updateEquips(uint8 slot, Item* item);
@@ -827,6 +838,12 @@ private:
     WanderNode const* _travel_node_last{};
     WanderNode const* _travel_node_cur{};
     uint32 _spawnTruceTimer{};
+    Position _capitalLastProgress;
+    uint32 _capitalAttempts = 0;
+    uint32 _capitalBlockedFrom = 0, _capitalBlockedTo = 0, _capitalBlockedAt = 0;
+    uint32 _capitalServiceNode = 0, _capitalServiceAt = 0, _capitalServiceDuration = 0;
+    uint32 _capitalPartner = 0, _capitalPairedAt = 0;
+    bool _capitalServiceSitting = false;
 
     uint32 _groupUpdateMask{};
     uint64 _auraRaidUpdateMask{};

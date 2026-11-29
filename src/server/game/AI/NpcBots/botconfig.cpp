@@ -520,7 +520,7 @@ private:
         _killrewardWandererItemCount    = sConfigMgr->GetIntDefault("NpcBot.WanderingBots.KillReward.ItemCount", 0);
         _killrewardWandererItemQuality  = sConfigMgr->GetIntDefault("NpcBot.WanderingBots.KillReward.ItemQuality", int(ITEM_QUALITY_RARE));
         _wanderingFreeLootSkinning      = sConfigMgr->GetBoolDefault("NpcBot.WanderingBots.FreeLoot.Skinning", false);
-        _wandererShareKillDistance      = sConfigMgr->GetFloatDefault("NpcBot.Wanderer.ShareKillDistance", 50.0f);
+        _wandererShareKillDistance      = sConfigMgr->GetFloatDefault("NpcBot.Wanderer.ShareKillDistance", 120.0f);
         _wandererSpawnTruceTime = number("NpcBot.WanderingBots.SpawnTruceTime", 60, 0, 3600);
         _wandererCombat = {
             number("NpcBot.WanderingBots.PlayerTargetBias", 35, 0, 100),

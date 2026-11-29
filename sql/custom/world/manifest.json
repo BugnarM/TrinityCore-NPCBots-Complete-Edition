@@ -345,5 +345,26 @@
     "after": [
       "npcbot_2026_11_29_00_capital_patrol_routes.sql"
     ]
+  },
+  {
+    "file": "npcbot_2026_11_29_03_city_raid_diagnostics.sql",
+    "sha256": "87ed20295ae2d170e3281674f2f1711a0b3816f8d505217e761aea67bf486301",
+    "after": [
+      "npcbot_2026_11_29_01_city_raid_history.sql"
+    ]
+  },
+  {
+    "file": "2026_11_29_04_companion_hearthstone_party.sql",
+    "sha256": "a99c64d162424ea0c2ecedb87a63aa6215f9180c2bf73539a731359746907805",
+    "after": [
+      "2026_11_16_01_companion_hearthstone_setup.sql"
+    ]
+  },
+  {
+    "file": "2026_11_29_05_companion_hearthstone_menu.sql",
+    "sha256": "215e611a98e09b3102258f5e895abe90ac336558ba3197bb62bbf174b1033986",
+    "after": [
+      "2026_11_29_04_companion_hearthstone_party.sql"
+    ]
   }
 ]

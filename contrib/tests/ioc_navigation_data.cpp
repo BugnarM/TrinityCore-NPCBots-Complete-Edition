@@ -126,6 +126,34 @@ int main(int argc, char** argv)
     std::regex gatePattern(R"(\{BG_IC_GO_(HORDE|ALLIANCE)_GATE_([1-3]), GO_(?:HORDE|ALLIANCE)_GATE_[1-3], ([^,]+), ([^,]+), ([^,]+),)");
     dtQueryFilter ground;
     ground.setIncludeFlags(NAV_GROUND);
+
+    for (unsigned id = 5310; id <= 5314; ++id)
+    {
+        Node const& banner = nodes.at(id);
+        float const radius = NPCBots::SiegeBG::IC_BANNER_APPROACH_RADIUS;
+        bool reachable = false;
+        for (unsigned direction = 0; direction < 8; ++direction)
+        {
+            float const angle = float(direction) * float(M_PI) / 4.f;
+            float point[] = {banner.y + std::sin(angle) * radius, banner.z, banner.x + std::cos(angle) * radius};
+            float const captureExtent[] = {0.75f, 4.f, 0.75f};
+            float near[3]{};
+            dtPolyRef poly = 0;
+            if (dtStatusFailed(query.findNearestPoly(point, captureExtent, &ground, &poly, near)) || !poly ||
+                std::hypot(near[0] - banner.y, near[1] - banner.z, near[2] - banner.x) > 4.25f)
+                continue;
+            dtPolyRef corridor[74];
+            int count = 0;
+            if (dtStatusSucceed(query.findPath(banner.poly, poly, banner.near, near, &ground, corridor, &count, 74)) &&
+                count && corridor[count - 1] == poly)
+            {
+                reachable = true;
+                break;
+            }
+        }
+        Require(reachable, "Neutral banner has no walkable capture approach: " + std::to_string(id));
+    }
+
     while (std::getline(gateHeader, line))
     {
         std::smatch match;
@@ -189,7 +217,7 @@ int main(int argc, char** argv)
                 "Portal approach crosses an intact wall: road "+std::to_string(portal.spawn)+
                     " -> "+std::to_string(portal.x)+","+std::to_string(portal.y));
     }
-    std::cout<<"PASS: "<<loaded<<" production-compatible IC tiles, 23 checkpoints, "<<edges<<" directed road paths, "<<siegePositions<<" exterior siege positions, all 12 keep portal approaches.\n";
+    std::cout<<"PASS: "<<loaded<<" production-compatible IC tiles, 23 checkpoints, "<<edges<<" directed road paths, "<<siegePositions<<" exterior siege positions, 5 neutral banner approaches, all 12 keep portal approaches.\n";
  }
  catch(std::exception const& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
 }

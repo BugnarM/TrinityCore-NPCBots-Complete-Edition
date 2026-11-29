@@ -1,5 +1,6 @@
 #include "../../src/server/game/AI/NpcBots/botlimits.h"
 #include "../../src/server/game/AI/NpcBots/botdungeonfinder.h"
+#include "../../src/server/scripts/Custom/CompanionPartyPolicy.h"
 
 #include <cassert>
 #include <iostream>
@@ -28,6 +29,25 @@ int main()
     assert(CanAttach(4, 0, false, false));
     assert(CanAttach(4, 3, false, false));
     assert(!CanAttach(4, 4, false, false));
+
+    using NPCBots::Companions::CanCompleteParty;
+    using NPCBots::Companions::CompanionPools;
+    using NPCBots::Companions::PickDistinctCompanions;
+    assert(CanCompleteParty(0, 0, 0, 0));
+    assert(CanCompleteParty(3, 0, 1, 2));
+    assert(CanCompleteParty(4, 1, 1, 2));
+    assert(!CanCompleteParty(4, 2, 1, 1));
+    assert(!CanCompleteParty(4, 1, 0, 3));
+    assert(!CanCompleteParty(3, 0, 0, 2));
+
+    // A shared tank/healer template must remain available for a role with no alternatives.
+    CompanionPools templates{{{1, 2}, {1}, {3, 4}, {3, 4}}};
+    auto party = PickDistinctCompanions(templates, 4);
+    assert(party && (*party)[0] == 2 && (*party)[1] == 1 && (*party)[2] != (*party)[3]);
+    templates[3] = {};
+    assert(!PickDistinctCompanions(templates, 4));
+    assert(PickDistinctCompanions(templates, 3));
+    assert(PickDistinctCompanions(templates, 0));
 
     // A solo DPS gets four bots. Bringing one personal DPS bot needs only three.
     auto solo = MissingRoles(std::vector<std::uint8_t>{ Roles[2] });
