@@ -2,6 +2,7 @@
 #include "LFGMgr.h"
 #include "botraidfindermgr.h"
 #include "botdynamiczone.h"
+#include "botdynamiczonepolicy.h"
 #include "Bag.h"
 #include "bot_ai.h"
 #include "botconfig.h"
@@ -660,6 +661,7 @@ public:
         {
             { "",           HandleNpcBotDynamicCommand,             rbac::RBAC_PERM_COMMAND_NPCBOT_INFO,               Console::Yes },
             { "status",     HandleNpcBotDynamicCommand,             rbac::RBAC_PERM_COMMAND_NPCBOT_INFO,               Console::Yes },
+            { "capitals",   HandleNpcBotCapitalStatusCommand,       rbac::RBAC_PERM_COMMAND_EVENT_INFO,                Console::Yes },
             { "reset",      HandleNpcBotDynamicResetCommand,        rbac::RBAC_PERM_COMMAND_NPCBOT_CREATENEW,          Console::Yes },
         };
 
@@ -766,6 +768,29 @@ public:
     {
         NPCBots::DynamicZone::DynamicZoneMgr::Instance()->Reset();
         handler->SendSysMessage("Dynamic Zone Wanderers have been reset and despawned.");
+        return true;
+    }
+
+    static bool HandleNpcBotCapitalStatusCommand(ChatHandler* handler, Optional<uint32> zoneId)
+    {
+        using namespace NPCBots::DynamicZone;
+        bool found = false;
+        for (auto const& pop : DynamicZoneMgr::Instance()->GetActiveZonesStatus())
+        {
+            if (GetCapitalFaction(pop.mapId, pop.zoneId) == CapitalFaction::None || (zoneId && pop.zoneId != *zoneId))
+                continue;
+            found = true;
+            handler->PSendSysMessage("%s [%u] - %zu/%u patrols, %u players", pop.zoneName.c_str(), pop.zoneId,
+                pop.activeBots.size(), pop.target, pop.players);
+            for (auto const& district : pop.patrolDistricts)
+                handler->PSendSysMessage("  %s - %u bots, %u stalled, peak %u within %.0f yd%s", district.name.c_str(), district.bots,
+                    district.stalled, district.peakNearby, CapitalSpacing,
+                    district.peakNearby > CapitalNearbyLimit ? " (crowded)" : "");
+        }
+        if (!found)
+            handler->SendSysMessage("No matching capital patrols were active at the last scan.");
+        else
+            handler->PSendSysMessage("Stalled = less than 3 yd of progress over at least %u seconds outside combat and casting.", CapitalStallMs / 1000);
         return true;
     }
 

@@ -13,6 +13,8 @@
 #include "botmgr.h"
 #include "Config.h"
 #include "Chat.h"
+#include "RBAC.h"
+#include "DatabaseEnv.h"
 #include "MotionMaster.h"
 #include "Player.h"
 #include "World.h"
@@ -231,6 +233,7 @@ struct RaidRuntime
     std::atomic<bool> Running{true};
     std::atomic<bool> BossKilled{false};
     std::atomic<uint32> PathTokens{0};
+    std::atomic<uint32> FieldRevives{0};
     // All controllers for this raid run serially on the same continent map.
     // Separate query storage avoids changing the core's global 1024-node budget.
     std::unique_ptr<dtNavMeshQuery> Navigation;
@@ -272,9 +275,16 @@ public:
         if (id == Tactics::FormationOwned) return _reinforcing || _order.Mode == State::Boss || (me->GetBotAI() && me->GetBotAI()->HasRole(BOT_ROLE_HEAL));
         if (id == Tactics::BossFormation) return _order.Mode == State::Boss ? 1 : 0;
         if (id == Tactics::AllowTaunt) return _order.Taunt ? 1 : 0;
+        if (id == Tactics::FieldResurrection)
+            return _side == ROLE_ATTACKER && !_reinforcing && (_order.Mode == State::Marching || _order.Mode == State::Boss);
         return 0;
     }
     ObjectGuid GetGUID(int32 id) const override { return id == Tactics::FocusTarget ? _order.Focus : ObjectGuid::Empty; }
+    void DoAction(int32 action) override
+    {
+        if (action == Tactics::RecordFieldResurrection && GetData(Tactics::FieldResurrection))
+            _runtime->FieldRevives.fetch_add(1, std::memory_order_relaxed);
+    }
     bool CanAIAttack(Unit const* target) const override
     {
         if (!_runtime->Running.load() || !me || !target || !target->IsInWorld() || !target->IsAlive() || target->IsCritter()
@@ -485,6 +495,7 @@ public:
     bool OffCooldown() const { return !_cooldown; }
     bool Manual() const { return _manual; }
     void MakeManual() { _manual = true; }
+    void ShowStatus(ChatHandler* handler) const;
     void Start(bool manual)
     {
         if (Active()) { _manual |= manual; return; }
@@ -513,6 +524,9 @@ public:
         _runtime = std::make_shared<RaidRuntime>();
         _runtime->Navigation=std::move(navigation);
         _state = State::Spawning; _manual = manual; _wp = 0; _spawn = 0; _elapsed = 0; _decision = 0; _sinceDecision=0;
+        _progress = {};
+        _attackerGraveyard = _defenderGraveyard = 0;
+        _outcomeRecorded = false;
         _duration = uint32(std::clamp(sConfigMgr->GetIntDefault("CityRaid.Duration",1800),60,7200))*1000;
         _attackCount = Tactics::AttackerCount; // fixed 40-player attacking raid; defenders are additional
         if (sConfigMgr->GetIntDefault("CityRaid.AttackerCount",40)!=int32(_attackCount))
@@ -525,6 +539,8 @@ public:
     }
     void Stop()
     {
+        if (!Active()) return;
+        RecordOutcome(Tactics::Outcome::Stopped);
         TC_LOG_INFO("npcbots","City raid {} stopping state={} waypoint={} elapsed_ms={} attackers={} defenders={}",
             _cfg.EventId,uint32(_state),_wp,_elapsed,_attackers.size(),_defenders.size());
         if (_manual && sGameEventMgr->IsActiveEvent(_cfg.EventId)) sGameEventMgr->StopEvent(_cfg.EventId,true);
@@ -595,7 +611,12 @@ public:
                 return;
             }
         }
-        if (_elapsed >= _sampleAt) { _sampleAt = _elapsed+1000; SampleParticipants(map); }
+        if (_elapsed >= _sampleAt)
+        {
+            _sampleAt = _elapsed + 1000;
+            SampleProgress(map);
+            SampleParticipants(map);
+        }
         if (_state == State::Boss) BossOrders(map);
         else MarchOrders(map);
         DefenderOrders(map);
@@ -717,6 +738,15 @@ private:
     }
     void Resurrect(Map* map, std::vector<CityRaidBotMember>& members, bool wave, Position const& graveyard)
     {
+        bool const attackers = &members == &_attackers;
+        std::set<ObjectGuid> beingResurrected;
+        if (attackers && wave)
+            for (auto const& member : members)
+                if (Creature* caster = GetBot(map, member); caster && caster->IsAlive())
+                    if (Spell const* spell = caster->GetCurrentSpell(CURRENT_GENERIC_SPELL); spell &&
+                        (spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_RESURRECT) || spell->GetSpellInfo()->HasEffect(SPELL_EFFECT_RESURRECT_NEW)))
+                        beingResurrected.insert(spell->m_targets.GetUnitTargetGUID());
+
         uint32 revived=0;
         for (auto& m : members)
         {
@@ -725,19 +755,27 @@ private:
             {
                 if (!m.IsDead)
                 {
-                    m.IsDead=true; BotDataMgr::SpawnBotBones(bot);
+                    m.IsDead=true;
                     bot->CombatStop(true);
                     bot->GetThreatManager().ClearAllThreat();
-                    bot->NearTeleportTo(graveyard.GetPositionX(),graveyard.GetPositionY(),graveyard.GetPositionZ(),graveyard.GetOrientation());
+                    if (attackers)
+                        m.FieldResurrectionUntil = _elapsed + Tactics::FieldResurrectionWindowMs;
+                    else
+                    {
+                        BotDataMgr::SpawnBotBones(bot);
+                        bot->NearTeleportTo(graveyard.GetPositionX(),graveyard.GetPositionY(),graveyard.GetPositionZ(),graveyard.GetOrientation());
+                    }
                 }
-                if (!wave) continue;
+                if (!wave || (attackers && (_elapsed < m.FieldResurrectionUntil || beingResurrected.contains(m.Guid)))) continue;
+                if (attackers)
+                    BotDataMgr::SpawnBotBones(bot);
                 bot->NearTeleportTo(graveyard.GetPositionX(),graveyard.GetPositionY(),graveyard.GetPositionZ(),graveyard.GetOrientation());
                 BotMgr::ReviveBot(bot);
                 bot->SetFullHealth();
                 if (bot->GetMaxPower(POWER_MANA)>1) bot->SetPower(POWER_MANA,bot->GetMaxPower(POWER_MANA));
                 bot->CombatStop(true);
                 bot->GetThreatManager().ClearAllThreat();
-                if (&members == &_attackers)
+                if (attackers)
                 {
                     // Revived attackers stay at the graveyard and do NOT march back into the city piecemeal
                     if (auto* ai=AI(bot))
@@ -753,9 +791,11 @@ private:
                 ++revived;
             }
             m.IsDead=false;
+            m.FieldResurrectionUntil=0;
         }
+        (attackers ? _attackerGraveyard : _defenderGraveyard) += revived;
         if (revived) TC_LOG_INFO("npcbots","City raid {} reinforcing side={} count={} waypoint={} graveyard_x={} graveyard_y={}",
-            _cfg.EventId,&members==&_attackers?"attackers":"defenders",revived,_wp,graveyard.GetPositionX(),graveyard.GetPositionY());
+            _cfg.EventId,attackers?"attackers":"defenders",revived,_wp,graveyard.GetPositionX(),graveyard.GetPositionY());
     }
     Creature* Leader(Map* map)
     {
@@ -991,6 +1031,8 @@ private:
     void Victory(Map* map)
     {
         if (_state!=State::Boss) return;
+        SampleProgress(map);
+        RecordOutcome(Tactics::Outcome::Victory);
         _state=State::Celebrating;
         _finish=uint32(std::clamp(sConfigMgr->GetIntDefault("CityRaid.Reward.Seconds",180),30,600))*1000;
         for (auto const& ref:map->GetPlayers()) if (Player* p=ref.GetSource())
@@ -1014,6 +1056,9 @@ private:
     }
     void BeginRetreat()
     {
+        if (Map* map = GetMap())
+            SampleProgress(map);
+        RecordOutcome(Tactics::Outcome::Repelled);
         _state=State::Retreating; _finish=15000;
         Announce("The invasion of "+std::string(_cfg.CityName)+" has been repelled. The surviving raiders are withdrawing!");
         if (Map* map=GetMap())
@@ -1035,6 +1080,32 @@ private:
                 if (victory && sSoundEntriesStore.LookupEntry(sound)) player->PlayDirectSound(sound,player);
             }
     }
+    void SampleProgress(Map* map)
+    {
+        for (auto const& member : _attackers)
+            if (Creature* bot = GetBot(map, member); bot && bot->IsAlive())
+                for (std::size_t i = 0; i < _cfg.Waypoints.size(); ++i)
+                {
+                    Position const& checkpoint = _cfg.Waypoints[i];
+                    if (std::abs(bot->GetPositionZ() - checkpoint.GetPositionZ()) < 12.f &&
+                        bot->GetExactDist2d(&checkpoint) < 32.f)
+                        _progress.RecordArrival(i, member.Index);
+                }
+    }
+    void RecordOutcome(Tactics::Outcome outcome)
+    {
+        if (_outcomeRecorded)
+            return;
+        _outcomeRecorded = true;
+        WorldDatabase.PExecute(
+            "INSERT INTO npcbot_city_raid_history (event_id, outcome, elapsed_ms, field_revives, attacker_graveyard, defender_graveyard, "
+            "wp0, wp1, wp2, wp3, wp4, wp5, wp6, wp7, wp8, wp9, wp10) "
+            "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+            _cfg.EventId, uint32(outcome), _elapsed, _runtime->FieldRevives.load(std::memory_order_relaxed),
+            _attackerGraveyard, _defenderGraveyard, _progress.Count(0), _progress.Count(1), _progress.Count(2),
+            _progress.Count(3), _progress.Count(4), _progress.Count(5), _progress.Count(6), _progress.Count(7),
+            _progress.Count(8), _progress.Count(9), _progress.Count(10));
+    }
     CityRaidConfig const& _cfg;
     CityRaidType _type;
     State _state=State::Idle;
@@ -1048,14 +1119,76 @@ private:
     std::array<ObjectGuid,2> _groups{}; // GroupMgr lookup survives an external disband.
     std::shared_ptr<RaidRuntime> _runtime;
     std::vector<CityRaidBotMember> _attackers,_defenders;
+    Tactics::RaidProgress _progress;
+    uint32 _attackerGraveyard = 0, _defenderGraveyard = 0;
+    bool _outcomeRecorded = false;
     std::map<ObjectGuid,uint32> _participants;
     std::set<ObjectGuid> _eligible,_claimed;
 };
+
+void CityRaidInstance::ShowStatus(ChatHandler* handler) const
+{
+    static constexpr char const* states[]{"idle", "assembling", "marching", "at leader", "retreating", "celebrating"};
+    handler->PSendSysMessage("%s (event %u) - %s", _cfg.CityName, _cfg.EventId, states[uint8(_state)]);
+    auto showCheckpoints = [handler](auto count) {
+        handler->PSendSysMessage("  Unique arrivals at waypoints 0-5: %u / %u / %u / %u / %u / %u",
+            count(0), count(1), count(2), count(3), count(4), count(5));
+        handler->PSendSysMessage("  Unique arrivals at waypoints 6-10: %u / %u / %u / %u / %u",
+            count(6), count(7), count(8), count(9), count(10));
+    };
+    if (_runtime)
+    {
+        unsigned alive = 0;
+        if (Map* map = GetMap())
+            for (auto const& member : _attackers)
+                if (Creature* bot = GetBot(map, member); bot && bot->IsAlive())
+                    ++alive;
+        handler->PSendSysMessage("  Alive %u/%zu | field resurrections %u | graveyard attackers %u, defenders %u",
+            alive, _attackers.size(), _runtime->FieldRevives.load(std::memory_order_relaxed), _attackerGraveyard, _defenderGraveyard);
+        showCheckpoints([this](unsigned i) { return _progress.Count(i); });
+    }
+
+    auto summary = WorldDatabase.PQuery("SELECT COUNT(CASE WHEN outcome = 1 THEN 1 END), COUNT(CASE WHEN outcome = 2 THEN 1 END), "
+        "COUNT(CASE WHEN outcome = 0 THEN 1 END), CAST(COALESCE(SUM(field_revives),0) AS UNSIGNED), "
+        "CAST(COALESCE(SUM(attacker_graveyard),0) AS UNSIGNED), CAST(COALESCE(SUM(defender_graveyard),0) AS UNSIGNED) "
+        "FROM npcbot_city_raid_history WHERE event_id = {}", _cfg.EventId);
+    if (!summary)
+    {
+        handler->SendSysMessage("  Raid history unavailable.");
+        return;
+    }
+    Field* totals = summary->Fetch();
+    auto const wins = static_cast<unsigned long long>(totals[0].GetUInt64());
+    auto const completed = wins + totals[1].GetUInt64();
+    auto const stopped = static_cast<unsigned long long>(totals[2].GetUInt64());
+    if (completed)
+        handler->PSendSysMessage("  Leader defeats %llu/%llu completed raids (%.1f%%) | stopped %llu",
+            wins, completed, 100.0 * double(wins) / double(completed), stopped);
+    else
+        handler->PSendSysMessage("  No completed raids recorded | stopped %llu", stopped);
+    handler->PSendSysMessage("  History field resurrections %llu | graveyard attackers %llu, defenders %llu",
+        static_cast<unsigned long long>(totals[3].GetUInt64()), static_cast<unsigned long long>(totals[4].GetUInt64()),
+        static_cast<unsigned long long>(totals[5].GetUInt64()));
+    if (auto last = WorldDatabase.PQuery("SELECT outcome, elapsed_ms, field_revives, attacker_graveyard, defender_graveyard, "
+        "wp0, wp1, wp2, wp3, wp4, wp5, wp6, wp7, wp8, wp9, wp10 FROM npcbot_city_raid_history WHERE event_id = {} ORDER BY id DESC LIMIT 1", _cfg.EventId))
+    {
+        static constexpr char const* outcomes[]{"stopped", "leader defeated", "repelled"};
+        Field* row = last->Fetch();
+        handler->PSendSysMessage("  Last raid %s after %us | field %u | graveyard attackers %u, defenders %u",
+            outcomes[std::min<uint8>(row[0].GetUInt8(), 2)], row[1].GetUInt32() / 1000, row[2].GetUInt32(), row[3].GetUInt32(), row[4].GetUInt32());
+        showCheckpoints([row](unsigned i) { return unsigned(row[5 + i].GetUInt8()); });
+    }
+}
 
 class CityRaidMgr
 {
 public:
     static CityRaidMgr& Instance() { static CityRaidMgr mgr; return mgr; }
+    void ShowStatus(ChatHandler* handler) const
+    {
+        for (auto const& raid : _raids)
+            raid.ShowStatus(handler);
+    }
     void Update(uint32 diff)
     {
         if (_shutdown) return;
@@ -1103,6 +1236,29 @@ private:
 };
 void QueueReward(RewardRequest request) { CityRaidMgr::Instance().Queue(request); }
 
+class CityRaidCommands final : public CommandScript
+{
+public:
+    CityRaidCommands() : CommandScript("CityRaidCommands") { }
+
+    Trinity::ChatCommands::ChatCommandTable GetCommands() const override
+    {
+        using namespace Trinity::ChatCommands;
+        static ChatCommandTable actions = {
+            { "status", HandleStatus, rbac::RBAC_PERM_COMMAND_EVENT_INFO, Console::Yes }
+        };
+        static ChatCommandTable commands = { { "cityraid", actions } };
+        return commands;
+    }
+
+private:
+    static bool HandleStatus(ChatHandler* handler)
+    {
+        CityRaidMgr::Instance().ShowStatus(handler);
+        return true;
+    }
+};
+
 class CityRaidWorldScript final : public WorldScript
 {
 public:
@@ -1131,6 +1287,7 @@ public:
 }
 void AddSC_event_city_raids()
 {
+    new CityRaidCommands();
     new CityRaidWorldScript();
     new go_city_raid_celebration();
 }

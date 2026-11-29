@@ -2,20 +2,39 @@
 #define NPCBOTS_CITY_RAID_TACTICS_H
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 
 namespace NPCBots::CityRaid
 {
 // CreatureAI protocol shared by the script controller and native class AI.
-enum Data : std::uint32_t { FormationOwned = 908600, BossFormation, AllowTaunt };
+enum Data : std::uint32_t { FormationOwned = 908600, BossFormation, AllowTaunt, FieldResurrection };
 enum Guid : std::int32_t { FocusTarget = 908600 };
+enum Action : std::int32_t { RecordFieldResurrection = 908601 };
 enum class State : std::uint8_t { Idle, Spawning, Marching, Boss, Retreating, Celebrating };
+enum class Outcome : std::uint8_t { Stopped, Victory, Repelled };
 enum class Role : std::uint8_t { Tank, Healer, Melee, Ranged };
 constexpr float Pi = 3.14159265358979323846f;
 constexpr unsigned AttackerCount = 40, DefenderCount = 25;
 constexpr unsigned DecisionMs = 250, PathBudget = 64;
 constexpr unsigned QueryNodes = 8192;
+constexpr unsigned FieldResurrectionWindowMs = 12000;
+constexpr unsigned CheckpointCount = 11;
+
+struct RaidProgress
+{
+    std::array<std::uint64_t, CheckpointCount> arrivals{};
+
+    void RecordArrival(unsigned checkpoint, unsigned attacker)
+    {
+        if (checkpoint < arrivals.size() && attacker < AttackerCount)
+            arrivals[checkpoint] |= std::uint64_t(1) << attacker;
+    }
+
+    unsigned Count(unsigned checkpoint) const { return std::popcount(arrivals[checkpoint]); }
+};
 
 inline bool Tick(std::uint32_t& remaining, std::uint32_t diff)
 {

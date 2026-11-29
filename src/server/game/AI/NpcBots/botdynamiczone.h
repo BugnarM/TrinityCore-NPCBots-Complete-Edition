@@ -2,12 +2,21 @@
 #define NPCBOT_DYNAMIC_ZONE_MGR_H
 
 #include "Define.h"
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
 
 namespace NPCBots::DynamicZone
 {
+struct PatrolDistrict
+{
+    std::string name;
+    unsigned bots = 0;
+    unsigned stalled = 0;
+    unsigned peakNearby = 0;
+};
+
 struct ZonePopulation
 {
     uint32 mapId = 0;
@@ -20,6 +29,7 @@ struct ZonePopulation
     uint32 darkKnightRespawnTimer = 0;
     std::vector<uint32> activeBots;
     std::vector<ObjectGuid> darkKnights;
+    std::vector<PatrolDistrict> patrolDistricts;
 };
 
 class DynamicZoneMgr
@@ -31,8 +41,16 @@ public:
     void Reset();
 
 private:
+    struct PatrolSample
+    {
+        std::array<float, 3> position;
+        uint32 stationaryMs = 0;
+    };
+
     DynamicZoneMgr() = default;
+    void SampleCapitalPatrols(uint32 elapsed);
     std::map<uint64, ZonePopulation> _populatedZones;
+    std::map<uint32, PatrolSample> _patrolSamples;
     uint32 _scanTimer = 0;
     uint64 _lastSpawnZone = 0;
 };

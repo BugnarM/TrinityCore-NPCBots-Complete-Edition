@@ -1774,9 +1774,9 @@ void bot_ai::BuffAndHealGroup(uint32 diff)
 // no need to check global cooldown
 void bot_ai::ResurrectGroup(uint32 spell_id)
 {
-    if (_cityRaidAI || IsWorldAidWanderer(*me, *this))
-        return; // Open-world wanderers use the dispatcher; city raids own their waves.
-    if (!spell_id || (!IsWanderer() && Rand() > 10) || me->GetMap()->IsBattlegroundOrArena())
+    if (IsWorldAidWanderer(*me, *this))
+        return; // Open-world wanderers use the dispatcher.
+    if (!spell_id || (!_cityRaidAI && !IsWanderer() && Rand() > 10) || me->GetMap()->IsBattlegroundOrArena())
         return;
 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spell_id);
@@ -1788,6 +1788,50 @@ void bot_ai::ResurrectGroup(uint32 spell_id)
 
     if (int32(me->GetPower(spellInfo->PowerType)) < spellInfo->CalcPowerCost(me, spellInfo->GetSchoolMask()))
         return;
+
+    if (_cityRaidAI)
+    {
+        using NPCBots::CityRaid::FieldResurrection;
+        Group const* raid = me->GetBotGroup();
+        if (!raid || !HasRole(BOT_ROLE_HEAL) || !_cityRaidAI->GetData(FieldResurrection))
+            return;
+
+        std::set<ObjectGuid> targetsBeingRaised;
+        std::vector<Creature*> casualties;
+        for (GroupBotReference const* ref = raid->GetFirstBotMember(); ref; ref = ref->next())
+        {
+            Creature* ally = ref->GetSource();
+            if (!ally || !ally->IsInWorld() || ally->GetMap() != me->GetMap())
+                continue;
+            if (ally->IsAlive())
+            {
+                Spell const* cast = ally->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (cast && (cast->GetSpellInfo()->HasEffect(SPELL_EFFECT_RESURRECT) ||
+                    cast->GetSpellInfo()->HasEffect(SPELL_EFFECT_RESURRECT_NEW)))
+                    targetsBeingRaised.insert(cast->m_targets.GetUnitTargetGUID());
+            }
+            else if (ally->GetBotAI() && ally->GetBotAI()->GetData(FieldResurrection))
+                casualties.push_back(ally);
+        }
+
+        Creature* target = nullptr;
+        float range = spellInfo->GetMaxRange(true, me);
+        for (Creature* ally : casualties)
+            if (float distance = me->GetDistance(ally); distance < range && !targetsBeingRaised.contains(ally->GetGUID()) &&
+                CanCastResurrectionHere(*me, *ally, range))
+            {
+                target = ally;
+                range = distance;
+            }
+        if (target)
+        {
+            if (me->IsMounted())
+                DismountBot();
+            me->BotStopMovement();
+            doCast(target, spell_id);
+        }
+        return;
+    }
 
     //BOT_LOG_ERROR("entities.player", "ResurrectGroup by {}", me->GetName());
 
@@ -4899,7 +4943,9 @@ std::pair<Unit*, Unit*> bot_ai::_getTargets(bool byspell, bool ranged, bool &res
             return { u, u };
     }
 
-    if (IAmFree() && IsWanderer() && !me->IsInCombat() && me->getAttackers().empty() && (Feasting() || me->GetHealthPct() < 85.f))
+    if (IAmFree() && IsWanderer() && !me->IsInCombat() && me->getAttackers().empty() &&
+        (NPCBots::DynamicZone::GetCapitalFaction(_dynamicWanderMap, _dynamicWanderZone) != NPCBots::DynamicZone::CapitalFaction::None ||
+            Feasting() || me->GetHealthPct() < 85.f))
         return { nullptr, nullptr };
 
     //check targets around
@@ -8393,6 +8439,14 @@ void bot_ai::OnSpellHit(Unit* caster, SpellInfo const* spell)
                 }
 
                 BotMgr::ReviveBot(me, caster);
+                if (me->IsAlive() && _cityRaidAI && caster && caster != me && caster->IsNPCBot())
+                {
+                    Creature const* raiser = caster->ToCreature();
+                    Group const* raid = me->GetBotGroup();
+                    if (raid && raiser->GetBotGroup() == raid && raiser->GetBotAI() &&
+                        raiser->GetBotAI()->GetData(NPCBots::CityRaid::FieldResurrection))
+                        _cityRaidAI->DoAction(NPCBots::CityRaid::RecordFieldResurrection);
+                }
                 _selfrez_spell_id = 0;
 
                 me->SetHealth(health);
@@ -15802,7 +15856,8 @@ void bot_ai::DefaultInit()
     }
 
     me->SetPvP(master->IsPvP() || IsWanderer());
-    if (sWorld->IsFFAPvPRealm() && !IsBattlefieldBot() && !IsCityRaidBot())
+    if (sWorld->IsFFAPvPRealm() && !IsBattlefieldBot() && !IsCityRaidBot() &&
+        NPCBots::DynamicZone::GetCapitalFaction(_dynamicWanderMap, _dynamicWanderZone) == NPCBots::DynamicZone::CapitalFaction::None)
         me->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
     else if (IAmFree())
         me->SetByteFlag(UNIT_FIELD_BYTES_2, 1, 0);
@@ -20131,7 +20186,9 @@ void bot_ai::Evade()
         {
             ++_evadeCount;
 
-            if (dist > (me->GetMap()->GetEntry()->IsContinent() ? 15.0f : INTERACTION_DISTANCE))
+            float const arrivalDistance = _travel_node_cur && _travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL)
+                ? 4.f : (me->GetMap()->GetEntry()->IsContinent() ? 15.f : INTERACTION_DISTANCE);
+            if (dist > arrivalDistance)
             {
                 if (_travel_node_last && _travel_node_last->HasFlag(BotWPFlags::BOTWP_FLAG_MOVEMENT_FORCE_JUMP_BEGIN) &&
                     _travel_node_cur && _travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_MOVEMENT_FORCE_JUMP_END) &&
@@ -20169,6 +20226,8 @@ void bot_ai::Evade()
             else if (IsWanderer())
             {
                 OnWanderNodeReached();
+                if (_travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_SERVICE))
+                    me->SetFacingTo(_travel_node_cur->GetOrientation());
 
                 if (_dynamicWanderZone && _recentTravelNodes.front() != _travel_node_cur->GetWPId())
                 {
@@ -20538,6 +20597,8 @@ void bot_ai::SetDynamicWanderZone(WanderNode const* spawn)
 {
     _dynamicWanderMap = spawn->GetMapId();
     _dynamicWanderZone = spawn->GetZoneId();
+    if (spawn->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL))
+        me->RemoveByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
     _recentTravelNodes.fill(0);
     _travel_node_cur = spawn;
     _travel_node_last = nullptr;
@@ -20586,9 +20647,13 @@ WanderNode const* bot_ai::GetClosestWanderNode() const
 {
     float mindist = 50000.0f;
     WanderNode const* closestNode = nullptr;
-    WanderNode::DoForAllMapWPs(me->GetMapId(), [this, &mindist, &closestNode, loc = me](WanderNode const* wp) {
+    bool const capital = NPCBots::DynamicZone::GetCapitalFaction(_dynamicWanderMap, _dynamicWanderZone) != NPCBots::DynamicZone::CapitalFaction::None;
+    bool const connectors = NPCBots::DynamicZone::UsesCapitalConnectors(me->GetEntry());
+    WanderNode::DoForAllMapWPs(me->GetMapId(), [this, &mindist, &closestNode, capital, connectors, loc = me](WanderNode const* wp) {
         if (!NPCBots::DynamicZone::InScope(wp->GetMapId(), wp->GetZoneId(), _dynamicWanderMap, _dynamicWanderZone)) return;
-        float dist = wp->GetExactDist2d(loc);
+        if (capital != wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL)) return;
+        if (!connectors && wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_CONNECTOR)) return;
+        float dist = capital ? wp->GetExactDist(loc) : wp->GetExactDist2d(loc);
         if (dist < mindist)
         {
             mindist = dist;
@@ -20606,8 +20671,12 @@ WanderNode const* bot_ai::GetNextWanderNode(Position const* fromPos, uint8 lvl, 
     using NodeLinkList = std::list<WanderNodeLink const*>;
     using LinkWeightExtractor = WanderNodeLink::WeightExtractor;
 
-    auto node_viable = [this](WanderNode const* wp, uint8 lvl) -> bool {
+    bool const capital = NPCBots::DynamicZone::GetCapitalFaction(_dynamicWanderMap, _dynamicWanderZone) != NPCBots::DynamicZone::CapitalFaction::None;
+    bool const connectors = NPCBots::DynamicZone::UsesCapitalConnectors(me->GetEntry());
+    auto node_viable = [this, capital, connectors](WanderNode const* wp, uint8 lvl) -> bool {
         return NPCBots::DynamicZone::InScope(wp->GetMapId(), wp->GetZoneId(), _dynamicWanderMap, _dynamicWanderZone) &&
+            capital == wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL) &&
+            (connectors || !wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_CONNECTOR)) &&
             (_dynamicWanderZone || !sMapStore.LookupEntry(wp->GetMapId())->IsContinent() || BotCfg::IsBotGenerationEnabledWorldMapId(wp->GetMapId())) &&
             NPCBots::DynamicZone::CanTravelAtLevel(lvl, wp->GetLevels().first, wp->GetLevels().second);
     };
@@ -20636,8 +20705,8 @@ WanderNode const* bot_ai::GetNextWanderNode(Position const* fromPos, uint8 lvl, 
         //Select closest
         WanderNode const* node_new = nullptr;
         float mindist = 50000.0f; // Anywhere
-        WanderNode::DoForAllMapWPs(_travel_node_cur->GetMapId(), [&node_viable, &node_new, &mindist, lvl = lvl, fac = faction, pos = fromPos](WanderNode const* wp) {
-            float dist = pos->GetExactDist2d(wp);
+        WanderNode::DoForAllMapWPs(_travel_node_cur->GetMapId(), [&node_viable, &node_new, &mindist, capital, lvl = lvl, fac = faction, pos = fromPos](WanderNode const* wp) {
+            float dist = capital ? pos->GetExactDist(wp) : pos->GetExactDist2d(wp);
             if (dist < mindist && IsWanderNodeAvailableForBotFaction(wp, fac, false) && node_viable(wp, lvl) && !wp->HasFlag(BotWPFlags::BOTWP_FLAG_NOT_A_START_POINT))
             {
                 mindist = dist;

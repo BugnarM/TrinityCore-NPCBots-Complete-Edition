@@ -42,7 +42,10 @@ enum class BotWPFlags : uint32
     BOTWP_FLAG_INTERACTION_MILL_RADIUS      = 0x00040000, // if chosen as a mill point, radius is reduced to INTERACTION_DISTANCE
     BOTWP_FLAG_NOT_A_START_POINT            = 0x00080000, // a bot can not teleport to this node, its a waypoint for moving only.
     BOTWP_FLAG_ARENA_COVER                  = 0x00100000, // healer cover; requires verified LoS and a navigable path
-    BOTWP_FLAG_END                          = 0x00200000,
+    BOTWP_FLAG_CAPITAL_PATROL               = 0x00200000, // waypoint on a dynamic capital patrol route
+    BOTWP_FLAG_CAPITAL_CONNECTOR            = 0x00400000, // cross-district route used by a subset of city patrols
+    BOTWP_FLAG_CAPITAL_SERVICE              = 0x00800000, // stop and face a nearby city service NPC
+    BOTWP_FLAG_END                          = 0x01000000,
 
     BOTWP_FLAGS_ALL_VALID                   = BOTWP_FLAG_END - 1,
 

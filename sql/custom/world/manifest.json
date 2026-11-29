@@ -312,5 +312,38 @@
     "after": [
       "2026_11_22_01_capital_enchanter_horde_positions.sql"
     ]
+  },
+  {
+    "file": "2026_11_27_00_quest_5156_areatriggers.sql",
+    "sha256": "60256a4459161bb2432d2f6ba2c9f8affe6836996a0e516d64b06ef57194507a",
+    "after": []
+  },
+  {
+    "file": "2026_11_27_01_hyjal_cleanup.sql",
+    "sha256": "401ed27dd42a1b4be1a89e397b5d56d2690d518859327375becb69e1d8e56c42",
+    "after": [
+      "2026_11_10_05_hyjal_dragons_of_nightmare.sql"
+    ]
+  },
+  {
+    "file": "npcbot_2026_11_29_00_capital_patrol_routes.sql",
+    "sha256": "9096fcd205422a4b0b30d4e223626521b8d3e1ff2a55beb92426acebf1c058a3",
+    "after": [
+      "npcbot_2026_11_19_01_wanderer_spawn_routes.sql"
+    ]
+  },
+  {
+    "file": "npcbot_2026_11_29_01_city_raid_history.sql",
+    "sha256": "5a5ac0949189af91837dac4184073e04962486ed1553187aa2e95826cc0ba985",
+    "after": [
+      "npcbot_2026_11_11_01_city_raid_internal_events.sql"
+    ]
+  },
+  {
+    "file": "npcbot_2026_11_29_02_capital_services_and_connections.sql",
+    "sha256": "68e52b1115cd235c5b63b55457f8413ab39451e84604d78a32aed9edfc1c2515",
+    "after": [
+      "npcbot_2026_11_29_00_capital_patrol_routes.sql"
+    ]
   }
 ]

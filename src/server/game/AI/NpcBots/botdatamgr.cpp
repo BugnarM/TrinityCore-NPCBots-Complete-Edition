@@ -1006,7 +1006,8 @@ public:
         };
         std::vector<Candidate> eligible;
         std::array<std::optional<std::vector<uint8>>, TEAM_NEUTRAL + 1> routesByTeam;
-        bool const freeForAll = sWorld->IsFFAPvPRealm();
+        bool const capitalPatrol = !overridePos && spawnLoc->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL);
+        bool const freeForAll = sWorld->IsFFAPvPRealm() && !capitalPatrol;
         auto const [nodeMin, nodeMax] = spawnLoc->GetLevels();
         for (auto const& [botClass, spareBots] : _spareBotIdsPerClassMap)
         {
@@ -1078,7 +1079,7 @@ public:
         bot_template.rank = CREATURE_ELITE_NORMAL; // No elite level bonus outside the node range.
         bot_template.flags_extra &= ~(CREATURE_FLAG_EXTRA_NO_XP);
 
-        if (sWorld->IsFFAPvPRealm() && !battlefieldFaction)
+        if (freeForAll && !battlefieldFaction)
         {
             bot_template.faction = FACTION_TEMPLATE_NEUTRAL_HOSTILE;
             bot_faction = FACTION_TEMPLATE_NEUTRAL_HOSTILE;
@@ -2101,7 +2102,7 @@ void BotDataMgr::LoadWanderMap(bool reload, bool force_all_maps)
         wp->SetWaitTime(minwaittime, maxwaittime);
         wp->SetProximity(proximity);
 
-        if (wp->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN) && !lstr.empty())
+        if (wp->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN) && !wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL) && !lstr.empty())
         {
             all_spawn_nodes.push_back(wp);
 
@@ -2453,6 +2454,13 @@ uint32 BotDataMgr::SpawnDynamicZoneBot(uint8 level, WanderNode const* spawnLoc, 
         return 0;
     auto const* map = sMapStore.LookupEntry(spawnLoc->GetMapId());
     if (!map || !map->IsContinent() || !spawnLoc->GetZoneId()) return 0;
+    if (spawnLoc->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL))
+    {
+        Map* city = sMapMgr->FindBaseNonInstanceMap(spawnLoc->GetMapId());
+        if (!city || city->GetZoneId(PHASEMASK_NORMAL, spawnLoc->GetPositionX(), spawnLoc->GetPositionY(),
+            spawnLoc->GetPositionZ()) != spawnLoc->GetZoneId())
+            return 0;
+    }
 
     return sBotGen->GenerateDynamicZoneBot(level, spawnLoc, preferredTeam);
 }

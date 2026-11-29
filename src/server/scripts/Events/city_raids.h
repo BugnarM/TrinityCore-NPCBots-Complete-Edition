@@ -41,6 +41,7 @@ struct CityRaidBotMember
     uint8 Index{0};
     uint8 Checkpoint{0};
     bool IsDead{false};
+    uint32 FieldResurrectionUntil{0};
 };
 
 struct CityRaidConfig

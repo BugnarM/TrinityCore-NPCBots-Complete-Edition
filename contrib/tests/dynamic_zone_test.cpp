@@ -27,6 +27,23 @@ int main()
         Require(ZoneKey(0, 12) != ZoneKey(1, 12), "Same zone on different maps must not share population");
         Require(ZoneKey(0, 12) != ZoneKey(0, 40), "Zones must remain distinct");
         Require(ZoneKey(UINT_MAX, UINT_MAX) == UINT64_MAX, "Full width key");
+        Require(GetCapitalFaction(0, 1519) == CapitalFaction::Alliance, "Stormwind uses Alliance patrols");
+        Require(GetCapitalFaction(1, 1637) == CapitalFaction::Horde, "Orgrimmar uses Horde patrols");
+        Require(GetCapitalFaction(571, 4395) == CapitalFaction::Both, "Dalaran accepts both factions");
+        Require(GetCapitalFaction(618, 1637) == CapitalFaction::None, "Arena zone aliases are not capitals");
+        Require(GetCapitalFaction(1, 616) == CapitalFaction::None, "Outdoor Hyjal remains outside capital population");
+        Require(!CapitalAllowsTeam(CapitalFaction::Alliance, true) && !CapitalAllowsTeam(CapitalFaction::Horde, false),
+            "Capital patrols cannot be seeded with the opposing faction");
+        Require(CapitalAllowsTeam(CapitalFaction::Both, false) && CapitalAllowsTeam(CapitalFaction::Both, true),
+            "Neutral cities accept patrols of both factions");
+        Require(ZoneTeamTarget(CapitalFaction::Horde, 12) == 12 && ZoneTeamTarget(CapitalFaction::Both, 12) == 6,
+            "A single-faction capital can use its full allocation");
+        Require(ZoneTargets({12, 150, 12, 150}, 100) == std::vector<unsigned>{12, 38, 12, 38},
+            "Outdoor zones share capacity left after the capital cap");
+        Require(ZoneTargets({0, 12, 150, 150}, 2) == std::vector<unsigned>{0, 1, 1, 0},
+            "Disabled zones do not consume a slot and an odd remainder is deterministic");
+        Require(UsesCapitalConnectors(101) == false && UsesCapitalConnectors(102) && UsesCapitalConnectors(103) == false,
+            "Inter-district routes are available to a stable subset of the patrols");
         Require(InScope(1, 40, 0, 0), "Manual wanderers retain unrestricted movement");
         Require(InScope(0, 40, 0, 40), "Dynamic bot can move inside home zone on map zero");
         Require(!InScope(1, 40, 0, 40), "Dynamic bot cannot change continent");

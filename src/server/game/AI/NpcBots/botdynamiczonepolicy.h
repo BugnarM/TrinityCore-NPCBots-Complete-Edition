@@ -18,6 +18,50 @@ constexpr std::uint64_t ZoneKey(std::uint32_t map, std::uint32_t zone)
     return (std::uint64_t(map) << 32) | zone;
 }
 
+enum class CapitalFaction { None, Alliance, Horde, Both };
+
+constexpr CapitalFaction GetCapitalFaction(std::uint32_t map, std::uint32_t zone)
+{
+    switch (ZoneKey(map, zone))
+    {
+        case ZoneKey(0, 1519): // Stormwind
+        case ZoneKey(0, 1537): // Ironforge
+        case ZoneKey(1, 1657): // Darnassus
+        case ZoneKey(530, 3557): // The Exodar
+            return CapitalFaction::Alliance;
+        case ZoneKey(0, 1497): // Undercity
+        case ZoneKey(1, 1637): // Orgrimmar
+        case ZoneKey(1, 1638): // Thunder Bluff
+        case ZoneKey(530, 3487): // Silvermoon
+            return CapitalFaction::Horde;
+        case ZoneKey(530, 3703): // Shattrath
+        case ZoneKey(571, 4395): // Dalaran
+            return CapitalFaction::Both;
+        default:
+            return CapitalFaction::None;
+    }
+}
+
+constexpr bool CapitalAllowsTeam(CapitalFaction faction, bool horde)
+{
+    return faction == CapitalFaction::None || faction == CapitalFaction::Both ||
+        faction == (horde ? CapitalFaction::Horde : CapitalFaction::Alliance);
+}
+
+constexpr unsigned ZoneTeamTarget(CapitalFaction faction, unsigned target)
+{
+    return faction == CapitalFaction::Alliance || faction == CapitalFaction::Horde ? target : (target + 1) / 2;
+}
+
+inline constexpr float CapitalSpacing = 55.f;
+inline constexpr unsigned CapitalNearbyLimit = 2;
+inline constexpr unsigned CapitalStallMs = 45000;
+
+constexpr bool UsesCapitalConnectors(std::uint32_t botEntry)
+{
+    return botEntry % 3 == 0;
+}
+
 struct LevelRange
 {
     std::uint8_t min;
@@ -85,6 +129,35 @@ constexpr unsigned ZoneTarget(std::size_t index, std::size_t zones, unsigned per
 {
     if (!zones || index >= zones) return 0;
     return std::min<std::size_t>(perZone, global / zones + (index < global % zones));
+}
+
+inline std::vector<unsigned> ZoneTargets(std::vector<unsigned> const& limits, unsigned global)
+{
+    std::vector<unsigned> targets(limits.size());
+    std::vector<std::size_t> pending;
+    for (std::size_t i = 0; i < limits.size(); ++i)
+        if (limits[i])
+            pending.push_back(i);
+
+    while (!pending.empty())
+    {
+        auto const share = global / pending.size();
+        auto const before = pending.size();
+        std::erase_if(pending, [&](std::size_t i) {
+            if (limits[i] > share)
+                return false;
+            targets[i] = limits[i];
+            global -= limits[i];
+            return true;
+        });
+        if (pending.size() == before)
+        {
+            for (std::size_t i = 0; i < pending.size(); ++i)
+                targets[pending[i]] = ZoneTarget(i, pending.size(), limits[pending[i]], global);
+            break;
+        }
+    }
+    return targets;
 }
 
 constexpr unsigned Normalize(int value, unsigned min, unsigned max)

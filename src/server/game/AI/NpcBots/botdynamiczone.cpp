@@ -25,6 +25,7 @@ std::vector<uint8> GetSpawnRouteLevels(WanderNode const& node, uint32 spawnFacti
 {
     auto const [min, max] = node.GetLevels();
     auto const range = SpawnLevels(min, max, 1);
+    bool const capital = node.HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL);
     if (!range || node.HasFlag(BotWPFlags::BOTWP_FLAG_NOT_A_START_POINT) ||
         !bot_ai::IsWanderNodeAvailableForBotFaction(&node, spawnFaction, false, true))
         return {};
@@ -33,6 +34,7 @@ std::vector<uint8> GetSpawnRouteLevels(WanderNode const& node, uint32 spawnFacti
     for (auto const& link : node.GetLinks())
     {
         if (!InScope(link.wp->GetMapId(), link.wp->GetZoneId(), node.GetMapId(), node.GetZoneId()) ||
+            (capital && !link.wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL)) ||
             !bot_ai::IsWanderNodeAvailableForBotFaction(link.wp, movementFaction, false))
             continue;
 
@@ -84,6 +86,8 @@ void DynamicZoneMgr::Update(uint32 diff)
         // A released ghost can be far from the rescuers' destination.
         WorldObject const* location = player;
         uint32 zone = player->GetZoneId();
+        if (GetCapitalFaction(player->GetMapId(), zone) != CapitalFaction::None)
+            active[ZoneKey(player->GetMapId(), zone)].push_back({player, player});
         if (trackCorpses && !player->IsResurrectRequested())
             if (WorldObject const* body = GetWandererRescueTarget(*player); body && body->IsCorpse())
             {
@@ -97,7 +101,8 @@ void DynamicZoneMgr::Update(uint32 diff)
 
         if (location->GetMapId() == 571 && zone == 4197 &&
             sConfigMgr->GetBoolDefault("Wintergrasp.BotWar.Enable", false)) continue;
-        if ((zone == 1519 || zone == 1637) && sConfigMgr->GetBoolDefault("CityRaid.Enable", true)) continue;
+        if (GetCapitalFaction(location->GetMapId(), zone) != CapitalFaction::None)
+            continue;
         active[ZoneKey(location->GetMapId(), zone)].push_back({player, location});
     }
 
@@ -108,6 +113,8 @@ void DynamicZoneMgr::Update(uint32 diff)
         sConfigMgr->GetFloatDefault("NpcBot.WanderingBots.DynamicZone.SpawnSpacingRadius", 50.f), 50.f, 0.f, 250.f);
     unsigned const nearbyLimit = Normalize(sConfigMgr->GetIntDefault(
         "NpcBot.WanderingBots.DynamicZone.MaxNearbyBots", 8), 0, 100);
+    unsigned const capitalLimit = Normalize(sConfigMgr->GetIntDefault(
+        "NpcBot.WanderingBots.DynamicZone.CapitalBotsPerCity", 12), 0, 40);
 
     // Queue removals through BotDataMgr: never delete map-owned creatures here.
     for (auto it = _populatedZones.begin(); it != _populatedZones.end();)
@@ -115,6 +122,7 @@ void DynamicZoneMgr::Update(uint32 diff)
         auto& pop = it->second;
         auto const itActive = active.find(it->first);
         bool const occupied = (itActive != active.end());
+        bool const capital = GetCapitalFaction(pop.mapId, pop.zoneId) != CapitalFaction::None;
         pop.target = 0; // Also retire bots if this zone loses its usable nodes.
 
         Map* map = sMapMgr->FindBaseNonInstanceMap(pop.mapId);
@@ -127,7 +135,7 @@ void DynamicZoneMgr::Update(uint32 diff)
         std::erase_if(pop.darkKnights, [&](ObjectGuid guid) {
             if (!map) return true;
             Creature* dk = map->GetCreature(guid);
-            if (!dk || !dk->IsInWorld() || !dk->IsAlive() || !occupied)
+            if (!dk || !dk->IsInWorld() || !dk->IsAlive() || !occupied || capital)
             {
                 if (dk)
                 {
@@ -161,7 +169,7 @@ void DynamicZoneMgr::Update(uint32 diff)
                 BotDataMgr::DespawnWandererBot(id);
                 return true;
             }
-            if (despawnRadius > 0.0f && occupied && bot->IsInWorld())
+            if (!capital && despawnRadius > 0.0f && bot->IsInWorld())
             {
                 bool nearAnyPlayer = false;
                 for (Observer const& observer : itActive->second)
@@ -195,37 +203,47 @@ void DynamicZoneMgr::Update(uint32 diff)
     struct ZoneNodes
     {
         uint64 key;
+        CapitalFaction faction;
         std::vector<SpawnCandidate> nodes;
     };
     std::vector<ZoneNodes> candidates;
     for (auto const& [key, playersList] : active)
     {
         uint32 const map = uint32(key >> 32), zone = uint32(key);
-        ZoneNodes entry{key, {}};
+        CapitalFaction const faction = GetCapitalFaction(map, zone);
+        bool const capital = faction != CapitalFaction::None;
+        if (capital && !capitalLimit)
+            continue;
+
+        ZoneNodes entry{key, faction, {}};
         std::vector<SpawnCandidate> fallback;
         WanderNode::DoForAllZoneWPs(zone, [&](WanderNode const* wp) {
             if (wp->GetMapId() != map || wp->HasFlag(BotWPFlags::BOTWP_FLAG_NOT_A_START_POINT))
+                return;
+            if (capital && (!wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL) || !wp->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN)))
                 return;
 
             float distance = std::numeric_limits<float>::max();
             for (Observer const& observer : playersList)
                 distance = std::min(distance, observer.location->GetExactDist2d(wp));
-            if (proximityRadius > 0.f && distance > despawnRadius)
+            if (!capital && proximityRadius > 0.f && distance > despawnRadius)
                 return;
 
-            auto routeLevels = [&](uint32 faction) {
-                uint32 const spawnFaction = sWorld->IsFFAPvPRealm() ? uint32(FACTION_TEMPLATE_NEUTRAL_HOSTILE) : faction;
-                return GetSpawnRouteLevels(*wp, spawnFaction, faction);
+            auto routeLevels = [&](uint32 teamFaction, bool horde) -> std::vector<uint8> {
+                if (!CapitalAllowsTeam(faction, horde))
+                    return {};
+                uint32 const spawnFaction = !capital && sWorld->IsFFAPvPRealm() ? uint32(FACTION_TEMPLATE_NEUTRAL_HOSTILE) : teamFaction;
+                return GetSpawnRouteLevels(*wp, spawnFaction, teamFaction);
             };
-            auto const alliance = routeLevels(FACTION_TEMPLATE_ALLIANCE_DEFAULT);
-            auto const horde = routeLevels(FACTION_TEMPLATE_HORDE_DEFAULT);
+            auto const alliance = routeLevels(FACTION_TEMPLATE_ALLIANCE_DEFAULT, false);
+            auto const horde = routeLevels(FACTION_TEMPLATE_HORDE_DEFAULT, true);
             if (alliance.empty() && horde.empty())
                 return;
             LevelRange const levels{
                 std::min(alliance.empty() ? uint8(DEFAULT_MAX_LEVEL) : alliance.front(), horde.empty() ? uint8(DEFAULT_MAX_LEVEL) : horde.front()),
                 std::max(alliance.empty() ? uint8(0) : alliance.back(), horde.empty() ? uint8(0) : horde.back())};
             SpawnCandidate candidate{wp, distance, {!alliance.empty(), !horde.empty()}, levels};
-            if (proximityRadius == 0.f || distance <= proximityRadius)
+            if (capital || proximityRadius == 0.f || distance <= proximityRadius)
                 entry.nodes.push_back(candidate);
             else
                 fallback.push_back(candidate);
@@ -255,11 +273,14 @@ void DynamicZoneMgr::Update(uint32 diff)
     }
 
     // Apply reductions before additions, including configuration reloads to zero.
+    unsigned const perZone = BotCfg::GetDynamicZoneBotsPerZone();
+    std::vector<unsigned> limits;
+    limits.reserve(candidates.size());
+    for (auto const& entry : candidates)
+        limits.push_back(entry.faction == CapitalFaction::None ? perZone : std::min(perZone, capitalLimit));
+    auto const targets = ZoneTargets(limits, BotCfg::GetDynamicZoneMaxBots());
     for (std::size_t i = 0; i < candidates.size(); ++i)
-    {
-        auto& pop = _populatedZones.at(candidates[i].key);
-        pop.target = ZoneTarget(i, candidates.size(), BotCfg::GetDynamicZoneBotsPerZone(), BotCfg::GetDynamicZoneMaxBots());
-    }
+        _populatedZones.at(candidates[i].key).target = targets[i];
     for (auto& [_, pop] : _populatedZones)
     {
         while (pop.activeBots.size() > pop.target)
@@ -280,6 +301,8 @@ void DynamicZoneMgr::Update(uint32 diff)
     uint32 globalHordeCount = 0;
     for (auto const& [_, pop] : _populatedZones)
     {
+        if (GetCapitalFaction(pop.mapId, pop.zoneId) != CapitalFaction::None)
+            continue;
         for (uint32 id : pop.activeBots)
         {
             if (Creature const* bot = BotDataMgr::FindBot(id))
@@ -302,6 +325,12 @@ void DynamicZoneMgr::Update(uint32 diff)
         if (!budget) break;
         auto& pop = _populatedZones.at(entry.key);
         if (pop.activeBots.size() >= pop.target) continue;
+        bool const capital = entry.faction != CapitalFaction::None;
+        float const spacing = capital ? CapitalSpacing : spawnSeparation;
+        unsigned const localLimit = capital ? CapitalNearbyLimit : nearbyLimit;
+        auto withinSpacing = [capital, spacing](Position const& a, Position const& b) {
+            return (capital ? a.GetExactDist(&b) : a.GetExactDist2d(&b)) <= spacing;
+        };
         _lastSpawnZone = entry.key;
         Bcore::Containers::RandomShuffle(entry.nodes);
         std::array<std::unordered_set<WanderNode const*>, 2> failed;
@@ -314,7 +343,7 @@ void DynamicZoneMgr::Update(uint32 diff)
             {
                 if (bot->IsInWorld() && bot->GetMapId() == pop.mapId)
                     for (auto& candidate : entry.nodes)
-                        candidate.nearbyBots += bot->IsInDist2d(candidate.node, spawnSeparation);
+                        candidate.nearbyBots += capital ? withinSpacing(*bot, *candidate.node) : bot->IsInDist2d(candidate.node, spacing);
                 uint32 team = BotDataMgr::GetTeamForFaction(bot->GetFaction());
                 if (team == ALLIANCE)
                     ++allianceCount;
@@ -323,8 +352,7 @@ void DynamicZoneMgr::Update(uint32 diff)
             }
         }
 
-        uint32 const maxZoneAlliance = (pop.target + 1) / 2;
-        uint32 const maxZoneHorde = (pop.target + 1) / 2;
+        uint32 const teamLimit = ZoneTeamTarget(entry.faction, pop.target);
 
         auto pick = [&](std::size_t team) -> SpawnCandidate* {
             SpawnCandidate* best = nullptr;
@@ -334,7 +362,7 @@ void DynamicZoneMgr::Update(uint32 diff)
             };
             for (auto& candidate : entry.nodes)
                 if (candidate.teamAllowed[team] && !failed[team].contains(candidate.node) &&
-                    (!spawnSeparation || !nearbyLimit || candidate.nearbyBots < nearbyLimit) &&
+                    (!spacing || !localLimit || candidate.nearbyBots < localLimit) &&
                     (!best || priority(candidate) < priority(*best)))
                     best = &candidate;
             return best;
@@ -342,8 +370,8 @@ void DynamicZoneMgr::Update(uint32 diff)
 
         while (budget && pop.activeBots.size() < pop.target)
         {
-            SpawnCandidate* alliance = globalAllianceCount < maxGlobalAlliance && allianceCount < maxZoneAlliance ? pick(0) : nullptr;
-            SpawnCandidate* horde = globalHordeCount < maxGlobalHorde && hordeCount < maxZoneHorde ? pick(1) : nullptr;
+            SpawnCandidate* alliance = (capital || globalAllianceCount < maxGlobalAlliance) && allianceCount < teamLimit ? pick(0) : nullptr;
+            SpawnCandidate* horde = (capital || globalHordeCount < maxGlobalHorde) && hordeCount < teamLimit ? pick(1) : nullptr;
             if (!alliance && !horde)
                 break;
 
@@ -374,21 +402,23 @@ void DynamicZoneMgr::Update(uint32 diff)
                     if (team == ALLIANCE)
                     {
                         ++allianceCount;
-                        ++globalAllianceCount;
+                        globalAllianceCount += !capital;
                     }
                     else if (team == HORDE)
                     {
                         ++hordeCount;
-                        ++globalHordeCount;
+                        globalHordeCount += !capital;
                     }
                 }
                 for (auto& candidate : entry.nodes)
-                    candidate.nearbyBots += wp->GetExactDist2d(candidate.node) <= spawnSeparation;
+                    candidate.nearbyBots += withinSpacing(*wp, *candidate.node);
             }
             else
                 failed[preferredTeam == ALLIANCE ? 0 : 1].insert(wp);
         }
     }
+
+    SampleCapitalPatrols(elapsed);
 
     // Spawn Dark Knight Nemesis bosses
     bool const enableDarkKnights = sConfigMgr->GetBoolDefault("NpcBot.DarkKnight.Enable", false);
@@ -424,6 +454,8 @@ void DynamicZoneMgr::Update(uint32 diff)
 
             uint32 const mapId = pop.mapId;
             uint32 const zoneId = pop.zoneId;
+            if (GetCapitalFaction(mapId, zoneId) != CapitalFaction::None)
+                continue;
             Map* map = sMapMgr->FindBaseNonInstanceMap(mapId);
             if (!map) continue;
 
@@ -471,6 +503,62 @@ void DynamicZoneMgr::Update(uint32 diff)
     }
 }
 
+void DynamicZoneMgr::SampleCapitalPatrols(uint32 elapsed)
+{
+    std::map<uint32, PatrolSample> samples;
+    for (auto& [_, pop] : _populatedZones)
+    {
+        if (GetCapitalFaction(pop.mapId, pop.zoneId) == CapitalFaction::None)
+            continue;
+
+        std::vector<WanderNode const*> anchors;
+        WanderNode::DoForAllZoneWPs(pop.zoneId, [&](WanderNode const* node) {
+            if (node->GetMapId() == pop.mapId && node->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL) && node->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN))
+                anchors.push_back(node);
+        });
+        pop.patrolDistricts.clear();
+        if (anchors.empty())
+            continue;
+        std::ranges::sort(anchors, {}, &WanderNode::GetWPId);
+        for (auto const* anchor : anchors)
+        {
+            std::string_view name = anchor->GetName();
+            constexpr std::string_view prefix = "Capital patrol: ";
+            if (name.starts_with(prefix))
+                name.remove_prefix(prefix.size());
+            pop.patrolDistricts.push_back({std::string(name)});
+        }
+
+        std::vector<Creature const*> bots;
+        for (uint32 id : pop.activeBots)
+            if (Creature const* bot = BotDataMgr::FindBot(id); bot && bot->IsInWorld() && bot->IsAlive() &&
+                bot->GetMapId() == pop.mapId && bot->GetZoneId() == pop.zoneId)
+                bots.push_back(bot);
+
+        for (Creature const* bot : bots)
+        {
+            auto nearest = std::ranges::min_element(anchors, {}, [bot](WanderNode const* node) { return bot->GetExactDistSq(node); });
+            auto& district = pop.patrolDistricts[nearest - anchors.begin()];
+            ++district.bots;
+            unsigned const nearby = std::ranges::count_if(bots, [bot](Creature const* other) { return bot->GetExactDistSq(other) <= CapitalSpacing * CapitalSpacing; });
+            district.peakNearby = std::max(district.peakNearby, nearby);
+
+            if (bot->IsInCombat() || bot->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_CONTROLLED))
+                continue;
+            PatrolSample sample{{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}};
+            if (auto const it = _patrolSamples.find(bot->GetEntry()); it != _patrolSamples.end())
+            {
+                auto const& previous = it->second;
+                if (bot->GetExactDistSq(previous.position[0], previous.position[1], previous.position[2]) < 9.f)
+                    sample = {previous.position, uint32(std::min<uint64>(uint64(previous.stationaryMs) + elapsed, CapitalStallMs))};
+            }
+            district.stalled += sample.stationaryMs >= CapitalStallMs;
+            samples.emplace(bot->GetEntry(), sample);
+        }
+    }
+    _patrolSamples = std::move(samples);
+}
+
 std::vector<ZonePopulation> DynamicZoneMgr::GetActiveZonesStatus() const
 {
     std::vector<ZonePopulation> result;
@@ -492,6 +580,7 @@ void DynamicZoneMgr::Reset()
                     dk->DespawnOrUnsummon();
     }
     _populatedZones.clear();
+    _patrolSamples.clear();
     _scanTimer = 0;
     _lastSpawnZone = 0;
 }

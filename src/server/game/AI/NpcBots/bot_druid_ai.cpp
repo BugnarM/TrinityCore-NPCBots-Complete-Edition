@@ -1546,6 +1546,12 @@ public:
             if (!IsSpellReady(REBIRTH_1, diff, false) || me->IsMounted() ||
                 IsTank() || IsCasting() || Rand() > 20) return;
 
+            if (IsCityRaidBot())
+            {
+                ResurrectGroup(GetSpell(REBIRTH_1));
+                return;
+            }
+
             if (IAmFree())
             {
                 WorldObject* playerOrCorpse = GetNearbyRezTarget(30.0f);

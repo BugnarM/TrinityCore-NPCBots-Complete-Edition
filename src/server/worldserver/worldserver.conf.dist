@@ -5035,6 +5035,11 @@ NpcBot.WanderingBots.DynamicZone.Enable = 1
 #        Default:     50
 NpcBot.WanderingBots.DynamicZone.BotsPerZone = 50
 
+#    NpcBot.WanderingBots.DynamicZone.CapitalBotsPerCity
+#        Description: Maximum Wanderers per occupied capital (0-40). Set to 0 to disable city patrols.
+#                     Patrols use city routes across multiple districts and count toward MaxBots.
+NpcBot.WanderingBots.DynamicZone.CapitalBotsPerCity = 12
+
 #
 #    NpcBot.WanderingBots.DynamicZone.ProximityRadius
 #        Description: Proximity radius around active players (in yards) for dynamic bot spawning.

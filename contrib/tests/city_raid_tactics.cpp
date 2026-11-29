@@ -7,6 +7,15 @@
 using namespace NPCBots::CityRaid;
 int main()
 {
+    RaidProgress progress;
+    progress.RecordArrival(4, 2);
+    progress.RecordArrival(4, 2);
+    progress.RecordArrival(4, AttackerCount - 1);
+    progress.RecordArrival(4, AttackerCount);
+    progress.RecordArrival(10, 2);
+    progress.RecordArrival(CheckpointCount, 2);
+    assert(progress.Count(0) == 0 && progress.Count(4) == 2 && progress.Count(10) == 1);
+
     std::array<unsigned,4> roles{};
     for (unsigned i=0;i<40;++i) ++roles[unsigned(AttackerRole(i))];
     assert((roles==std::array<unsigned,4>{4,8,14,14}));
