@@ -705,7 +705,7 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
         if (Unit* target = player->GetSelectedUnit(); target && target->IsCreature() &&
             player->GetBotMgr()->GetBot(target->GetGUID()) && IsPersonalCompanion(target->ToCreature()))
         {
-            chat.PSendSysMessage("Companionul %s a fost concediat.", target->GetName().c_str());
+            chat.PSendSysMessage("Companion %s has been dismissed.", target->GetName().c_str());
             DismissCompanion(player, target->ToCreature());
             player->CastSpell(player, 64034, true);
             return true;
@@ -715,12 +715,12 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
     {
         if (activeCompanions.empty())
         {
-            chat.SendSysMessage("Nu ai niciun companion activ de concediat.");
+            chat.SendSysMessage("You have no active companions to dismiss.");
             return false;
         }
         for (ObjectGuid guid : activeCompanions)
             DismissCompanion(player, player->GetBotMgr()->GetBot(guid));
-        chat.SendSysMessage("Toti companionii au fost concediati.");
+        chat.SendSysMessage("All companions have been dismissed.");
         player->CastSpell(player, 64034, true);
         if (!GetCompanionCooldown(player, now, duration))
             startCooldown();
@@ -728,7 +728,7 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
     }
     if (!fillParty && activeCompanions.size() >= MaxCompanions)
     {
-        chat.SendSysMessage("Ai deja patru companioni. Foloseste .companion dismiss pentru a-i retrage.");
+        chat.SendSysMessage("You already have four companions. Use .companion dismiss to dismiss them.");
         return false;
     }
     Group* group = player->GetGroup();
@@ -737,7 +737,7 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
     {
         if (!CanCompleteParty(activeCompanions.size(), healers, tanks, damage))
         {
-            chat.SendSysMessage("Rolurile companionilor activi nu se potrivesc. Pastreaza cel mult 1 Tank, 1 Healer si 2 DPS.");
+            chat.SendSysMessage("Active companion roles do not match. Keep at most 1 Tank, 1 Healer, and 2 DPS.");
             return false;
         }
         if (player->GetGroupInvite() || (group && (group->isRaidGroup() || group->GetInviteeCount() ||
@@ -745,7 +745,7 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
                 return member.guid != player->GetGUID() && std::ranges::find(activeCompanions, member.guid) == activeCompanions.end();
             }))))
         {
-            chat.SendSysMessage("Piatra formeaza o grupa de cinci cu tine si companionii tai. Elibereaza locurile ocupate de alti membri.");
+            chat.SendSysMessage("The stone forms a five-player party with you and your companions. Free up slots occupied by other members.");
             return false;
         }
         for (ObjectGuid guid : activeCompanions)
@@ -753,24 +753,24 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
                 detached.push_back(guid);
         if (activeCompanions.size() == MaxCompanions && detached.empty())
         {
-            chat.SendSysMessage("Grupa Companion Hearthstone este deja completa: 1 Tank, 1 Healer si 2 DPS, impreuna cu tine.");
+            chat.SendSysMessage("Your Companion Hearthstone party is already complete: 1 Tank, 1 Healer, and 2 DPS, together with you.");
             return true;
         }
         unsigned const needed = MaxCompanions - activeCompanions.size();
         if (needed && !isGM && personalBots + needed > BotCfg::GetMaxNpcBots(player))
         {
-            chat.SendSysMessage("Nu ai suficiente locuri libere pentru patru companioni. Elibereaza locuri inainte sa folosesti piatra.");
+            chat.SendSysMessage("You do not have enough free bot slots for four companions. Free up slots before using the stone.");
             return false;
         }
     }
     if ((!isGM && player->IsInCombat()) || player->GetMap()->GetInstanceId())
     {
-        chat.SendSysMessage("Cheama companionii in afara luptei si inainte de a intra intr-o instanta.");
+        chat.SendSysMessage("Summon companions out of combat and before entering an instance.");
         return false;
     }
     if (uint32 remaining = activeCompanions.size() < MaxCompanions ? GetCompanionCooldown(player, now, duration) : 0)
     {
-        chat.PSendSysMessage("Piatra este in cooldown pentru inca %u secunde.", remaining);
+        chat.PSendSysMessage("The stone is on cooldown for %u more seconds.", remaining);
         return false;
     }
 
@@ -780,7 +780,7 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
     {
         if (requestedClass == BOT_CLASS_DEATH_KNIGHT && !canUseDeathKnight)
         {
-            chat.SendSysMessage("Companionii Death Knight necesita nivelul 55.");
+            chat.SendSysMessage("Death Knight companions require level 55.");
             return false;
         }
         bool const healing = requestedClass == BOT_CLASS_PRIEST || requestedClass == BOT_CLASS_PALADIN ||
@@ -790,8 +790,8 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
         if (!CanFill(targetRole, healing, tanking))
         {
             chat.SendSysMessage(targetRole == Role::Healer ?
-                "Urmatorul companion trebuie sa poata vindeca: priest, paladin, shaman sau druid." :
-                "Urmatorul companion trebuie sa poata tanka: warrior, paladin, death knight sau druid.");
+                "The next companion must be able to heal: priest, paladin, shaman, or druid." :
+                "The next companion must be able to tank: warrior, paladin, death knight, or druid.");
             return false;
         }
     }
@@ -810,7 +810,7 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
     auto const selected = PickDistinctCompanions(pools, needed);
     if (!selected)
     {
-        chat.SendSysMessage("Nu sunt suficienti companioni disponibili pentru rolurile necesare. Incearca din nou mai tarziu.");
+        chat.SendSysMessage("Not enough companions are available for the required roles. Try again later.");
         return false;
     }
     for (std::size_t i = 0; i < plan.size(); ++i)
@@ -832,7 +832,7 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
         }
         if (Group* currentGroup = player->GetGroup(); !group && currentGroup && currentGroup->GetMembersCount() == 1)
             currentGroup->Disband();
-        chat.SendSysMessage("Grupa nu a putut fi formata. Incearca din nou.");
+        chat.SendSysMessage("The party could not be formed. Please try again.");
         return false;
     };
 
@@ -859,14 +859,14 @@ static bool ToggleCompanionBot(Player* player, CompanionAction action, uint8 req
     player->CastSpell(player, 64036, true);
     if (count == MaxCompanions)
     {
-        chat.SendSysMessage("|cff00ccff[Companion Hearthstone]|r Grupa completa: 1 Tank, 1 Healer si 2 DPS, impreuna cu tine!");
+        chat.SendSysMessage("|cff00ccff[Companion Hearthstone]|r Party complete: 1 Tank, 1 Healer, and 2 DPS, together with you!");
         if (!attached.empty() && duration)
             startCooldown();
     }
     else
     {
         char const* role = targetRole == Role::Healer ? "Healer & DPS" : targetRole == Role::Tank ? "Tank" : "DPS";
-        chat.PSendSysMessage("|cff00ff00[Companion Hearthstone]|r %s (%s) a sosit! (%u/%u companioni)",
+        chat.PSendSysMessage("|cff00ff00[Companion Hearthstone]|r %s (%s) has arrived! (%u/%u companions)",
             attached.front()->GetName().c_str(), role, count, MaxCompanions);
     }
     return true;
@@ -885,11 +885,11 @@ public:
 
         uint32 const duration = player->GetSession()->GetSecurity() >= SEC_GAMEMASTER ? 0 : BotCfg::GetHealingSettings().companionCooldownSeconds;
         uint32 const remaining = GetCompanionCooldown(player, GameTime::GetGameTime(), duration);
-        std::string recruit = "Grupa aleatorie (1 Tank, 1 Healer, 2 DPS)";
+        std::string recruit = "Random party (1 Tank, 1 Healer, 2 DPS)";
         if (remaining)
             recruit += Trinity::StringFormat(" - cooldown: {}m {}s", remaining / 60, remaining % 60);
         AddGossipItemFor(player, GOSSIP_ICON_BATTLE, recruit, GOSSIP_SENDER_MAIN, uint32(CompanionAction::FillParty));
-        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Retrage toti companionii", GOSSIP_SENDER_MAIN, uint32(CompanionAction::DismissAll));
+        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Dismiss all companions", GOSSIP_SENDER_MAIN, uint32(CompanionAction::DismissAll));
         player->SendEquipError(EQUIP_ERR_OK, item, nullptr);
         SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, item->GetGUID());
         return true;
@@ -1285,7 +1285,7 @@ public:
             {
                 Item* item = player->StoreNewItem(dest, ITEM_COMPANION_STONE, true);
                 player->SendNewItem(item, 1, true, false);
-                ChatHandler(player->GetSession()).SendSysMessage("|cff00ccff[Companion]|r Ai primit |cffffffff|Hitem:70901:0:0:0:0:0:0:0:0|h[Companion Hearthstone]|h|r!");
+                ChatHandler(player->GetSession()).SendSysMessage("|cff00ccff[Companion]|r You received |cffffffff|Hitem:70901:0:0:0:0:0:0:0:0|h[Companion Hearthstone]|h|r!");
             }
         }
 
@@ -1466,7 +1466,7 @@ public:
             {
                 Item* item = player->StoreNewItem(dest, ITEM_COMPANION_STONE, true);
                 player->SendNewItem(item, 1, true, false);
-                handler->PSendSysMessage("Ai primit Piatra Insotitorului (Companion Hearthstone)!");
+                handler->PSendSysMessage("You received the Companion Hearthstone!");
             }
         }
 
@@ -1481,7 +1481,7 @@ public:
 
         if (classArg && !requestedClass && !dismissAction)
         {
-            handler->SendSysMessage("Clasa companionului nu este recunoscuta.");
+            handler->SendSysMessage("Unrecognized companion class.");
             handler->SetSentErrorMessage(true);
             return false;
         }

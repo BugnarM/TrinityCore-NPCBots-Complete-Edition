@@ -45,7 +45,7 @@ public:
                 me->BotStopMovement();
 
             AddGossipItemFor(player, GOSSIP_ICON_TALK, bot_ai::LocalizedNpcText(player, BOT_TEXT_BOTGIVER_SERVICE), HIRE, GOSSIP_ACTION_INFO_DEF + 1);
-            AddGossipItemFor(player, GOSSIP_ICON_DOT, "Obtine Piatra Insotitorului (Companion Hearthstone)", 70901, GOSSIP_ACTION_INFO_DEF + 99);
+            AddGossipItemFor(player, GOSSIP_ICON_DOT, "Obtain Companion Hearthstone", 70901, GOSSIP_ACTION_INFO_DEF + 99);
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, bot_ai::LocalizedNpcText(player, BOT_TEXT_NEVERMIND), 0, GOSSIP_ACTION_INFO_DEF + 2);
 
             player->PlayerTalkClass->SendGossipMenu(GOSSIP_BOTGIVER_GREET, me->GetGUID());
@@ -68,10 +68,10 @@ public:
                 if (!player->HasItemCount(70901, 1))
                 {
                     player->AddItem(70901, 1);
-                    WhisperTo(player, "Ai primit Piatra Insotitorului! Foloseste-o din inventar pentru a chema sau retrage un companion.");
+                    WhisperTo(player, "You received the Companion Hearthstone! Use it from your inventory to summon or dismiss companions.");
                 }
                 else
-                    WhisperTo(player, "Ai deja o Piatra a Insotitorului in inventar!");
+                    WhisperTo(player, "You already have a Companion Hearthstone in your inventory!");
                 player->PlayerTalkClass->SendCloseGossip();
                 return true;
             }
