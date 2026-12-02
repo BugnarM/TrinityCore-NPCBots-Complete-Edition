@@ -260,6 +260,7 @@ struct npc_outhouse_bunny : public ScriptedAI
     {
         _counter = 0;
         _gender = 0;
+        _playerGuid.Clear();
     }
 
     void Reset() override
@@ -273,6 +274,12 @@ struct npc_outhouse_bunny : public ScriptedAI
             _gender = Data;
     }
 
+    void SetGUID(ObjectGuid const& guid, int32 id) override
+    {
+        if (id == 1)
+            _playerGuid = guid;
+    }
+
     void SpellHit(WorldObject* caster, SpellInfo const* spellInfo) override
     {
         Unit* unitCaster = caster->ToUnit();
@@ -283,7 +290,12 @@ struct npc_outhouse_bunny : public ScriptedAI
         {
             ++_counter;
             if (_counter < 5)
-                DoCast(unitCaster, SPELL_CAMERA_SHAKE, true);
+            {
+                if (Player* player = _playerGuid ? ObjectAccessor::GetPlayer(*me, _playerGuid) : nullptr)
+                    player->CastSpell(player, SPELL_CAMERA_SHAKE, true);
+                else
+                    DoCast(unitCaster, SPELL_CAMERA_SHAKE, true);
+            }
             else
                 _counter = 0;
             DoCast(me, SPELL_DUST_FIELD, true);
@@ -302,6 +314,7 @@ struct npc_outhouse_bunny : public ScriptedAI
     private:
         uint8 _counter;
         uint8 _gender;
+        ObjectGuid _playerGuid;
 };
 
 // Tallhorn Stage

@@ -376,7 +376,7 @@
   },
   {
     "file": "2026_12_02_01_gmisland_outhouse_quest.sql",
-    "sha256": "79178f5015b68076e5ddceaf585ceed835ebcec97e77101fef5644b82dc84d0c",
+    "sha256": "588bdd21d0c9fad9c266d70a5ac77639bb99748b2e4de23cf972d4c5c8df6edf",
     "after": [
       "2026_11_08_01_gmisland_mall_vendors.sql"
     ]

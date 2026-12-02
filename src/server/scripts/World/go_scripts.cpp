@@ -447,17 +447,18 @@ public:
             if (action == GOSSIP_ACTION_INFO_DEF + 1)
             {
                 CloseGossipMenuFor(player);
+                player->NearTeleportTo(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), me->GetOrientation());
+                me->UseDoorOrButton(18);
                 Creature* target = GetClosestCreatureWithEntry(player, NPC_OUTHOUSE_BUNNY, 5.0f);
                 if (!target)
                     target = GetClosestCreatureWithEntry(me, NPC_OUTHOUSE_BUNNY, 5.0f);
                 if (target)
                 {
                     target->AI()->SetData(1, player->GetNativeGender());
-                    me->CastSpell(target, SPELL_INDISPOSED_III);
+                    target->AI()->SetGUID(player->GetGUID(), 1);
+                    target->CastSpell(target, SPELL_INDISPOSED_III, true);
                 }
-                me->CastSpell(player, SPELL_INDISPOSED);
-                if (player->HasItemCount(ITEM_ANDERHOLS_SLIDER_CIDER))
-                    me->CastSpell(player, SPELL_CREATE_AMBERSEEDS);
+                player->CastSpell(player, SPELL_INDISPOSED, true);
                 return true;
             }
             else

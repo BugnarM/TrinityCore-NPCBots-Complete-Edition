@@ -40,11 +40,11 @@ INSERT INTO `creature_questender` (`id`, `quest`) VALUES (500200, 99001);
 
 -- Amberpine Outhouse + Outhouse Bunny + Anderhol on GM Island (near Heroic Training Dummies)
 INSERT INTO `gameobject` (`guid`, `id`, `map`, `zoneId`, `areaId`, `spawnMask`, `phaseMask`, `position_x`, `position_y`, `position_z`, `orientation`, `rotation0`, `rotation1`, `rotation2`, `rotation3`, `spawntimesecs`, `animprogress`, `state`, `VerifiedBuild`)
-VALUES (2134600, 188666, 1, 0, 0, 1, 1, 16216.0, 16244.0, 14.8, 1.57, 0, 0, 0.707107, 0.707107, 300, 100, 1, 12340);
+VALUES (2134600, 188666, 1, 0, 0, 1, 1, 16208.4, 16268.4, 13.50, 5.55, 0, 0, 0.36045, -0.93278, 300, 100, 1, 12340);
 
 INSERT INTO `creature` (`guid`, `id`, `map`, `zoneId`, `areaId`, `spawnMask`, `phaseMask`, `position_x`, `position_y`, `position_z`, `orientation`, `spawntimesecs`, `wander_distance`, `currentwaypoint`, `curhealth`, `curmana`, `MovementType`, `VerifiedBuild`)
 VALUES
-(4001250, 27326, 1, 0, 0, 1, 1, 16216.0, 16244.0, 15.1, 1.57, 300, 0, 0, 1, 0, 0, 12340),
-(4001251, 500200, 1, 0, 0, 1, 1, 16219.2, 16245.5, 14.7, 1.85, 300, 0, 0, 10000, 0, 0, 12340);
+(4001250, 27326, 1, 0, 0, 1, 1, 16208.4, 16268.4, 13.80, 5.55, 300, 0, 0, 1, 0, 0, 12340),
+(4001251, 500200, 1, 0, 0, 1, 1, 16211.5, 16266.2, 13.50, 2.40, 300, 0, 0, 10000, 0, 0, 12340);
 
 COMMIT;
