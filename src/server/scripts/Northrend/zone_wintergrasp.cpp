@@ -349,22 +349,26 @@ struct go_wg_vehicle_teleporter : public GameObjectAI
 {
     go_wg_vehicle_teleporter(GameObject* gameObject) : GameObjectAI(gameObject), _checkTimer(0) { }
 
-    bool IsFriendly(Unit* passenger)
+    static bool IsFriendly(Unit* passenger)
     {
-        return ((me->GetFaction() == FACTION_HORDE_GENERIC_WG && passenger->GetFaction() == HORDE) ||
-                (me->GetFaction() == FACTION_ALLIANCE_GENERIC_WG && passenger->GetFaction() == ALLIANCE));
+        Battlefield* wg = sBattlefieldMgr->GetBattlefieldByBattleId(BATTLEFIELD_BATTLEID_WG);
+        if (!wg)
+            return false;
+        if (Player* player = passenger->ToPlayer())
+            return player->GetTeamId() == wg->GetDefenderTeam();
+        return passenger->GetFaction() == (wg->GetDefenderTeam() == TEAM_ALLIANCE
+            ? FACTION_ALLIANCE_GENERIC_WG : FACTION_HORDE_GENERIC_WG);
     }
 
-    Creature* GetValidVehicle(Creature* cVeh)
+    static bool Teleport(GameObject const* portal, Unit* target, Unit* defender)
     {
-        if (!cVeh->HasAura(SPELL_VEHICLE_TELEPORT))
-            if (Vehicle* vehicle = cVeh->GetVehicleKit())
-                if (Unit* passenger = vehicle->GetPassenger(0))
-                    if (IsFriendly(passenger))
-                        if (Creature* teleportTrigger = passenger->SummonTrigger(me->GetPositionX()-60.0f, me->GetPositionY(), me->GetPositionZ()+1.0f, cVeh->GetOrientation(), 1s))
-                            return teleportTrigger;
-
-        return nullptr;
+        if (!portal->isSpawned() || !target->IsAlive() || target->HasAura(SPELL_VEHICLE_TELEPORT) ||
+            target->GetExactDist(portal) > 5.5f || !target->IsInMap(portal) || !target->InSamePhase(portal) || !IsFriendly(defender))
+            return false;
+        if (Creature* trigger = defender->SummonTrigger(portal->GetPositionX() - 60.f, portal->GetPositionY(),
+            portal->GetPositionZ() + 1.f, target->GetOrientation(), 1s))
+            return trigger->CastSpell(target, SPELL_VEHICLE_TELEPORT, true) == SPELL_CAST_OK;
+        return false;
     }
 
     void UpdateAI(uint32 diff) override
@@ -373,9 +377,10 @@ struct go_wg_vehicle_teleporter : public GameObjectAI
         if (_checkTimer >= 1000)
         {
             for (uint8 i = 0; i < MAX_WINTERGRASP_VEHICLES; i++)
-                if (Creature* vehicleCreature = me->FindNearestCreature(vehiclesList[i], 3.0f, true))
-                    if (Creature* teleportTrigger = GetValidVehicle(vehicleCreature))
-                        teleportTrigger->CastSpell(vehicleCreature, SPELL_VEHICLE_TELEPORT, true);
+                if (Creature* vehicleCreature = me->FindNearestCreature(vehiclesList[i], 5.5f, true))
+                    if (Vehicle* vehicle = vehicleCreature->GetVehicleKit())
+                        if (Unit* passenger = vehicle->GetPassenger(0))
+                            Teleport(me, vehicleCreature, passenger);
 
             _checkTimer = 0;
         }
@@ -844,8 +849,8 @@ std::vector<BotWaypoint> const BotRoutes[LaneCount] =
         { {4948.524f, 3342.338f, 377.051f, 0.f}, 0, AREA_THE_BROKEN_TEMPLATE },
         { {5020.53f, 3246.13f, 365.567f, 0.f} },
         { {5100.00f, 3100.00f, 367.683f, 0.f} },
-        { {5180.00f, 2934.00f, 409.300f, 0.f}, 190371 },
-        { {5215.00f, 2934.00f, 409.200f, 0.f} },
+        { {5215.00f, 2955.00f, 409.300f, 0.f}, 190371 },
+        { {5215.00f, 2912.00f, 409.200f, 0.f} },
         { {5215.00f, 2890.00f, 409.200f, 0.f} },
         { {5235.00f, 2841.00f, 409.353f, 0.f} },
         { {5250.00f, 2841.00f, 409.353f, 0.f}, 191805 },
@@ -863,8 +868,8 @@ std::vector<BotWaypoint> const BotRoutes[LaneCount] =
         { {4949.344f, 2432.586f, 320.256f, 0.f}, 0, AREA_THE_SUNKEN_RING },
         { {5030.00f, 2550.00f, 349.676f, 0.f} },
         { {5110.00f, 2680.00f, 373.993f, 0.f} },
-        { {5180.00f, 2747.00f, 409.300f, 0.f}, 190372 },
-        { {5216.00f, 2747.50f, 409.200f, 0.f} },
+        { {5216.00f, 2726.00f, 409.300f, 0.f}, 190372 },
+        { {5216.00f, 2770.00f, 409.200f, 0.f} },
         { {5216.00f, 2790.00f, 409.200f, 0.f} },
         { {5235.00f, 2841.00f, 409.353f, 0.f} },
         { {5250.00f, 2841.00f, 409.353f, 0.f}, 191805 },
@@ -1329,6 +1334,9 @@ struct BotRouteMovement
     uint32 WanderTimer = 0;
     bool Assigned = false;
     bool Arrived = false;
+    bool UsingKeepExit = false;
+    ObjectGuid DefendedWall;
+    Position DefensePosition;
     BotWarVehicleNavigation VehicleNavigation;
 
     void Assign(Creature* bot, Lane lane, uint32 slot, uint32 point = 0)
@@ -1347,26 +1355,32 @@ struct BotRouteMovement
         if (!IsAssault(Route) || !IsAssault(lane) || Route == lane || bot->GetPositionX() < 5035.f)
             return;
         Route = lane;
-        Point = 0; // Never backtrack across the central lake toward rear workshops.
-        if (lane == West || lane == East)
-            for (uint32 i = 0; i + 1 < BotRoutes[Route].size(); ++i)
-                if (BotRoutes[Route][i].CaptureArea)
-                {
-                    Point = i + 1;
-                    break;
-                }
-        while (Point + 1 < BotRoutes[Route].size())
+        auto const& route = BotRoutes[Route];
+        auto const approach = std::ranges::find_if(route, [](BotWaypoint const& point) { return point.Pos.GetPositionX() >= 5035.f; });
+        Point = uint32(approach - route.begin());
+        float nearest = std::numeric_limits<float>::max();
+        for (uint32 i = Point; i < route.size(); ++i)
         {
-            if (Blocked(wg) || MustCaptureWorkshop(wg, bot)) break;
-            if (Destination(bot).GetPositionX() > bot->GetPositionX()+10.f) break;
-            ++Point;
+            float const distance = bot->GetExactDistSq(&route[i].Pos);
+            if (distance < nearest)
+            {
+                nearest = distance;
+                Point = i;
+            }
+            if (route[i].Barrier)
+                if (GameObject* wall = wg->GetBotWarBuilding(route[i].Barrier); !wall || wall->GetDestructibleState() != GO_DESTRUCTIBLE_DESTROYED)
+                    break;
         }
+        VehicleNavigation.Cancel(bot);
         Arrived = false;
         Move(bot);
     }
 
     Position Destination(Creature* bot) const
     {
+        if (!DefendedWall.IsEmpty())
+            return FormationPosition(bot, DefensePosition, Slot % SquadSize);
+
         Position pos = BotRoutes[Route][Point].Pos;
         if (BattlefieldWG* wg = GetBotWarBattlefield())
         {
@@ -1392,8 +1406,6 @@ struct BotRouteMovement
                 }
             }
 
-            // Counterattack / roaming defender squads push outside the fortress (exiting via Defender Portals)
-            // instead of locking all 120 defenders behind the inner keep walls.
         }
         uint32 area = CaptureArea(bot);
         if (IsWorkshop(Route) && Point + 1 == BotRoutes[Route].size())
@@ -1533,6 +1545,43 @@ struct BotRouteMovement
         }
     }
 
+    bool UseKeepExit(Creature* mover, Unit* driver, BattlefieldWG* wg, bool leaving, uint32 diff)
+    {
+        if (!leaving || mover->GetPositionX() < 5280.f)
+        {
+            if (UsingKeepExit)
+            {
+                UsingKeepExit = false;
+                VehicleNavigation.Cancel(mover);
+                Arrived = false;
+            }
+            return false;
+        }
+        if (mover->GetFaction() != WGFactionTable[wg->GetDefenderTeam()])
+            return false;
+
+        bool const west = PreferWestDefenderExit(Route, Slot);
+        GameObject* portal = wg->GetBotWarVehicleExit(west);
+        if (!portal || !mover->InSamePhase(portal))
+            portal = wg->GetBotWarVehicleExit(!west);
+        if (!portal || !mover->InSamePhase(portal))
+            return false;
+
+        UsingKeepExit = true;
+        if (mover->GetExactDist(portal) > 5.5f)
+        {
+            VehicleNavigation.Move(mover, portal->GetPosition());
+            UpdateNavigation(mover, diff);
+            return true;
+        }
+        if (!mover->IsVehicle())
+            DismountBotWarSoldier(mover);
+        VehicleNavigation.Cancel(mover);
+        if (go_wg_vehicle_teleporter::Teleport(portal, mover, driver))
+            TC_LOG_DEBUG("bg.battlefield.botwar", "WG BotWar event=keep_exit entry={} lane={} portal={}", mover->GetEntry(), uint32(Route), portal->GetGUID().ToString());
+        return true;
+    }
+
     void MovementInform(uint32 type, uint32 id)
     {
         if (type == POINT_MOTION_TYPE && id == Point)
@@ -1543,30 +1592,16 @@ struct BotRouteMovement
     {
         if (!Assigned)
             return;
-        // Retail Defender's Portal exit for on-foot defenders ordered outside sealed Keep walls.
-        if (!bot->IsVehicle() && !bot->GetVehicle() && !bot->IsInCombat()
-            && (IsCounterAttack(Route) || IsWorkshop(Route))
-            && bot->GetFaction() == WGFactionTable[wg->GetDefenderTeam()]
-            && bot->GetPositionX() > 5175.f)
-        {
-            GameObject* gate = wg->GetBotWarBuilding(190375);
-            GameObject* inner = wg->GetBotWarBuilding(191805);
-            if (!gate || gate->GetDestructibleState() != GO_DESTRUCTIBLE_DESTROYED
-                || !inner || inner->GetDestructibleState() != GO_DESTRUCTIBLE_DESTROYED)
-            {
-                bool westExit = Route == SouthWest || Route == WorkshopWest || Route == WorkshopSouthWest
-                    || (Route == South && (Slot / SquadSize) % 2 == 0);
-                Position exitPos = westExit ? Position{5135.f, 2852.f, 408.2f, 3.14f} : Position{5135.f, 2830.f, 408.2f, 3.14f};
-                ProjectBotWarGround(bot->GetMap(), exitPos, true);
-                VehicleNavigation.Cancel(bot);
-                bot->NearTeleportTo(exitPos.GetPositionX(), exitPos.GetPositionY(), exitPos.GetPositionZ(), exitPos.GetOrientation());
-                Point = 0;
-                Move(bot);
-                return;
-            }
-        }
         if (!bot->IsVehicle())
             UpdateNavigation(bot, diff);
+        if (IsAssault(Route) && BarrierEntry() && Point + 1 < BotRoutes[Route].size() && !Blocked(wg)
+            && bot->GetExactDist2d(&BotRoutes[Route][Point].Pos) <= 45.f)
+        {
+            ++Point;
+            Arrived = false;
+            Move(bot);
+            return;
+        }
         // Directly launched, verified spline prefixes do not emit a point-motion
         // arrival event. Only actual proximity may advance the tactical route.
         if (!Arrived)
@@ -1585,7 +1620,10 @@ struct BotRouteMovement
         {
             if (IsCounterAttack(Route) && Point + 1 == BotRoutes[Route].size() && !Blocked(wg))
             {
-                Assign(bot, Route == SouthWest ? WorkshopSouthWest : WorkshopSouthEast, Slot);
+                Lane const workshop = Route == SouthWest ? WorkshopSouthWest : Route == SouthEast ? WorkshopSouthEast
+                    : (bot->GetExactDist2d(&BotRoutes[WorkshopSouthWest].back().Pos)
+                        < bot->GetExactDist2d(&BotRoutes[WorkshopSouthEast].back().Pos) ? WorkshopSouthWest : WorkshopSouthEast);
+                Assign(bot, workshop, Slot, NearestRoutePoint(bot->GetPosition(), workshop));
                 return;
             }
             Position destination = Destination(bot);
@@ -1596,6 +1634,8 @@ struct BotRouteMovement
                 return;
             }
 
+            if (!DefendedWall.IsEmpty() || (IsAssault(Route) && Blocked(wg)))
+                return;
             if (Blocked(wg) || (!bot->IsVehicle() && MustCaptureWorkshop(wg, bot)) || Point + 1 >= BotRoutes[Route].size())
             {
                 UpdateWander(bot, destination, diff);
@@ -1720,7 +1760,7 @@ struct npc_wg_bot_vehicle : public ScriptedAI
     {
         if (_route.Blocked(wg))
             return _route.BarrierEntry();
-        if (IsAssault(_route.Route) && _route.Point + 1 < BotRoutes[_route.Route].size())
+        if ((IsAssault(_route.Route) || IsCounterAttack(_route.Route)) && _route.Point + 1 < BotRoutes[_route.Route].size())
             if (uint32 nextBarrier = BotRoutes[_route.Route][_route.Point + 1].Barrier)
                 if (GameObject* nextGate = wg->GetBotWarBuilding(nextBarrier);
                     nextGate && nextGate->GetDestructibleState() != GO_DESTRUCTIBLE_DESTROYED
@@ -1842,6 +1882,8 @@ struct npc_wg_bot_vehicle : public ScriptedAI
             _route.VehicleNavigation.Cancel(me);
             return;
         }
+        if (_route.UseKeepExit(me, driver, wg, IsCounterAttack(_route.Route) || IsWorkshop(_route.Route), diff))
+            return;
         _route.UpdateNavigation(me, diff);
         if (_thinkTimer > diff)
         {
@@ -2147,6 +2189,7 @@ struct npc_wg_bot_soldier : public ScriptedAI
         if (_vehicle == vehicle)
             return;
         _vehicle = vehicle;
+        _escortHeadingValid = false;
         _supplyMoveTimer = 0;
         _boardProgressTimer = 0;
     }
@@ -2154,7 +2197,21 @@ struct npc_wg_bot_soldier : public ScriptedAI
     Lane GetLane() const { return _route.Route; }
     ObjectGuid EscortVehicle() const { return _vehicle; }
     bool HasBuildSite() const { return _hasBuildSite; }
+    bool CanCrewSiegeVehicle() const { return CanCrewVehicle(_profile); }
     void SetTacticalLane(Lane lane) { _requestedLane = lane; }
+    ObjectGuid GetDefendedWall() const { return _route.DefendedWall; }
+    void SetWallDefense(GameObject const* wall, Position const& position = {})
+    {
+        ObjectGuid const guid = wall ? wall->GetGUID() : ObjectGuid::Empty;
+        if (_route.DefendedWall == guid)
+            return;
+        _route.DefendedWall = guid;
+        _route.DefensePosition = position;
+        _route.Arrived = false;
+        _route.RetryTimer = 0;
+        if (!me->IsInCombat() && !me->GetVehicle())
+            _route.VehicleNavigation.Cancel(me);
+    }
     bool HasWorkshopOrder() const { return IsWorkshop(_requestedLane) || IsWorkshop(_route.Route); }
     void SetStagingHold(bool hold, Position const& rallyPos = {})
     {
@@ -2301,7 +2358,7 @@ struct npc_wg_bot_soldier : public ScriptedAI
     {
         Vehicle* kit = vehicle->GetVehicleKit();
         auto* ai = CAST_AI(npc_wg_bot_vehicle, vehicle->AI());
-        if (!ai || !kit || !vehicle->IsAlive() || HasBotWarHumanPassenger(vehicle))
+        if (!CanCrewSiegeVehicle() || !ai || !kit || !vehicle->IsAlive() || HasBotWarHumanPassenger(vehicle))
             return false;
 
         if (ai->ReserveDriver(me))
@@ -2371,6 +2428,65 @@ struct npc_wg_bot_soldier : public ScriptedAI
         return false;
     }
 
+    void UpdateConvoyEscort(Creature* vehicle, BattlefieldWG* wg, uint32 diff)
+    {
+        bool const moving = vehicle->isMoving();
+        if (moving || !_escortHeadingValid)
+        {
+            _escortHeading = vehicle->GetOrientation();
+            _escortHeadingValid = true;
+        }
+
+        float const distance = me->GetExactDist2d(vehicle);
+        Position anchor = vehicle->GetPosition();
+        bool capturing = false;
+        // Infantry spreads onto the flag at a contested workshop while the
+        // vehicle and its gunner remain free to cover the approach.
+        if (auto* ai = CAST_AI(npc_wg_bot_vehicle, vehicle->AI()); ai && IsWorkshop(ai->AssaultLane()))
+        {
+            uint32 const area = WorkshopArea(ai->AssaultLane());
+            TeamId const team = me->GetFaction() == WGFactionTable[TEAM_ALLIANCE] ? TEAM_ALLIANCE : TEAM_HORDE;
+            if (GetBotWarAreaWorkshopTeam(wg, area) != team)
+                if (GameObject* flag = wg->GetBotWarWorkshopFlagForArea(area); flag && flag->GetExactDist2d(vehicle) <= 55.f)
+                {
+                    anchor = flag->GetPosition();
+                    capturing = true;
+                }
+        }
+
+        if (!capturing && ShouldMountToCatchConvoy(distance, moving) && !me->IsMounted())
+            MountBotWarSoldier(me);
+        else if ((capturing || ShouldDismountAtConvoy(distance, moving)) && me->IsMounted())
+            DismountBotWarSoldier(me);
+
+        if (!_supplyMoveTimer)
+        {
+            _supplyMoveTimer = moving && !capturing ? 1100 : 2200;
+            float const x = anchor.GetPositionX();
+            bool const narrowRoad = moving && !capturing && x >= 4520.f && x <= 4780.f;
+            ConvoyOffset const offset = EscortOffset(_route.Slot, _profile, narrowRoad);
+            Position cover = anchor;
+            cover.m_positionX += offset.Ahead * std::cos(_escortHeading) - offset.Side * std::sin(_escortHeading);
+            cover.m_positionY += offset.Ahead * std::sin(_escortHeading) + offset.Side * std::cos(_escortHeading);
+            if (!ProjectBotWarGround(me->GetMap(), cover, true) || std::fabs(cover.GetPositionZ() - anchor.GetPositionZ()) > 7.f)
+                cover = anchor;
+
+            if (me->GetExactDist2d(&cover) > (moving && !capturing ? 7.f : 4.f))
+                _supplyNavigation.Move(me, cover, moving && !capturing ? 8.f : 4.f);
+            else
+            {
+                _supplyNavigation.Cancel(me);
+                if (!moving || capturing)
+                {
+                    float const outward = anchor.GetAbsoluteAngle(me);
+                    if (std::fabs(std::remainder(outward - me->GetOrientation(), 2.f * float(M_PI))) > 0.35f)
+                        me->SetFacingTo(outward);
+                }
+            }
+        }
+        _supplyNavigation.Update(me, diff);
+    }
+
     void BoardVehicleSeat(Unit* vehicle)
     {
         _boardingTimer = 2000;
@@ -2422,6 +2538,10 @@ struct npc_wg_bot_soldier : public ScriptedAI
             focus.Target==enemy->GetGUID() && !CanReserveAction(BotBattleStats.Elapsed, focus.Until),
             enemy->HasUnitState(UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED),
             enemy->ToPlayer() != nullptr, enemy->GetEntry() == NPC_WINTERGRASP_TOWER_CANNON);
+
+        if (!_route.DefendedWall.IsEmpty())
+            if (GameObject* wall = me->GetMap()->GetGameObject(_route.DefendedWall); wall && enemy->GetExactDist2d(wall) <= 85.f)
+                score += enemy->IsVehicle() ? 150.f : 55.f;
 
         // DEFEND ESCORT VEHICLE: prioritize enemies targeting or attacking our siege engine
         if (!_vehicle.IsEmpty())
@@ -2608,6 +2728,16 @@ struct npc_wg_bot_soldier : public ScriptedAI
         if (me->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_CONTROLLED))
             return;
 
+        if (!me->IsInCombat() && me->GetFaction() == WGFactionTable[wg->GetDefenderTeam()])
+        {
+            Creature* escort = LiveEscortVehicle();
+            bool const leaving = HasBuildSite() ? _buildPosition.GetPositionX() < 5280.f
+                : !_route.DefendedWall.IsEmpty() ? _route.DefensePosition.GetPositionX() < 5280.f
+                : (IsCounterAttack(_route.Route) || IsWorkshop(_route.Route)) && (!escort || escort->GetPositionX() < 5280.f);
+            if (_route.UseKeepExit(me, me, wg, leaving, diff))
+                return;
+        }
+
         // Healers support injured allies even when they have no hostile victim.
         if (!me->IsNPCBot() && IsHealer(_profile) && !_primaryTimer && !_healScanTimer && !HasLogisticsOrder())
         {
@@ -2657,15 +2787,16 @@ struct npc_wg_bot_soldier : public ScriptedAI
                 auto& focus = SquadFocus[team][squad];
                 if (Unit* enemy = SelectEnemy(wg))
                 {
-                    if (_route.Slot % SquadSize == 0 || focus.Target.IsEmpty() || CanReserveAction(BotBattleStats.Elapsed, focus.Until))
+                    Unit* calledTarget = ObjectAccessor::GetUnit(*me, focus.Target);
+                    if (!calledTarget || !calledTarget->IsAlive() || CanReserveAction(BotBattleStats.Elapsed, focus.Until))
                         focus = { enemy->GetGUID(), BotBattleStats.Elapsed + 2500 };
-                    Unit* chosen = enemy;
-                    if (Unit* squadTarget = ObjectAccessor::GetUnit(*me, focus.Target))
-                        if (squadTarget->IsAlive() && CanEngage(squadTarget) && me->IsWithinDistInMap(squadTarget, 65.f))
-                            chosen = squadTarget;
-                    _focusTarget = chosen->GetGUID();
-                    if (chosen != me->GetVictim()) AttackStart(chosen);
-                    if (!me->IsNPCBot() && TryInterrupt(chosen)) return;
+                    // EnemyScore already weights the call. Keep a nearby threat
+                    // to our healer or vehicle ahead of a distant squad target.
+                    _focusTarget = enemy->GetGUID();
+                    if (enemy != me->GetVictim())
+                        AttackStart(enemy);
+                    if (!me->IsNPCBot() && TryInterrupt(enemy))
+                        return;
                 }
                 else
                     _focusTarget.Clear();
@@ -2710,13 +2841,18 @@ struct npc_wg_bot_soldier : public ScriptedAI
 
         if (!(me->IsNPCBot() ? me->GetVictim() != nullptr : UpdateVictim()))
         {
+            if (!_route.DefendedWall.IsEmpty())
+            {
+                _route.Update(me, wg, diff);
+                return;
+            }
             if (!_vehicle.IsEmpty())
             {
                 Creature* assigned = me->GetMap()->GetCreature(_vehicle);
                 if (!assigned || !assigned->IsAlive())
-                    _vehicle.Clear();
+                    SetEscortVehicle(ObjectGuid::Empty);
             }
-            if (_vehicle.IsEmpty() && !_boardingTimer && !me->GetVehicle() && !IsTowerDefense(_route.Route))
+            if (_vehicle.IsEmpty() && !_boardingTimer && !me->GetVehicle() && !IsTowerDefense(_route.Route) && CanCrewSiegeVehicle())
                 FindVehicleToDrive();
 
             // Board or escort vehicle
@@ -2724,49 +2860,10 @@ struct npc_wg_bot_soldier : public ScriptedAI
             {
                 if (BoardOrApproachVehicle(vehicle, diff))
                     return;
-                // ESCORT: Stay in tight protective formation around our siege vehicle!
                 if (vehicle->IsAlive())
                 {
-                    float distToVeh = me->GetExactDist2d(vehicle);
-                    uint32 posIndex = _route.Slot % SquadSize;
-                    float lateralOffset = (posIndex % 2 == 1) ? -6.0f : 6.0f;
-                    float longitudinalOffset = (posIndex <= 2) ? 3.0f : -5.0f;
-                    float vYaw = vehicle->GetOrientation();
-                    Position escortPos = vehicle->GetPosition();
-                    escortPos.m_positionX += longitudinalOffset * std::cos(vYaw) - lateralOffset * std::sin(vYaw);
-                    escortPos.m_positionY += longitudinalOffset * std::sin(vYaw) + lateralOffset * std::cos(vYaw);
-                    if (!ProjectBotWarGround(me->GetMap(), escortPos))
-                        escortPos = vehicle->GetPosition();
-
-                    bool vehMoving = vehicle->isMoving();
-                    float distToGoal = me->GetExactDist2d(&escortPos);
-
-                    if (distToVeh > 24.f && !me->IsMounted())
-                    {
-                        MountBotWarSoldier(me);
-                    }
-                    else if ((distToVeh <= 14.f || !vehMoving) && me->IsMounted())
-                    {
-                        DismountBotWarSoldier(me);
-                    }
-
-                    if (vehMoving || distToGoal > 5.0f)
-                    {
-                        if (!_supplyMoveTimer || !me->isMoving())
-                        {
-                            _supplyMoveTimer = vehMoving ? 900 : 1800;
-                            _supplyNavigation.Move(me, escortPos, vehMoving ? 10.f : 3.f);
-                        }
-                        _supplyNavigation.Update(me, diff);
-                    }
-                    else
-                    {
-                        if (me->isMoving())
-                            me->StopMoving();
-                        float outwardAngle = vehicle->GetAbsoluteAngle(me);
-                        me->SetFacingTo(outwardAngle);
-                    }
-                    return; // Retain escort formation, do not fall through to advance independently!
+                    UpdateConvoyEscort(vehicle, wg, diff);
+                    return;
                 }
             }
             if (_stagingHold && me->GetExactDist2d(&_rallyPoint) <= 35.f)
@@ -2987,6 +3084,8 @@ private:
     uint32 _captureTimer = 0;
     uint32 _boardingTimer = 0, _boardProgressTimer = 0;
     float _boardProgressDistance = 0.f;
+    float _escortHeading = 0.f;
+    bool _escortHeadingValid = false;
     uint32 _buffTimer = 1000;
     uint32 _lostSightTimer = 0;
 };
@@ -3396,14 +3495,12 @@ private:
             {
                 --spawnBudget;
                 SpawnSoldier(map, wg, team, i, slot);
-                soldier = map->GetCreature(slot.Soldier);
             }
-            EnsureVehicle(map, wg, team, i, slot, soldier);
         }
 
         if (_nextTactics[team] <= _elapsed)
         {
-            _nextTactics[team] = _elapsed + 15000;
+            _nextTactics[team] = _elapsed + (team == wg->GetDefenderTeam() ? 5000 : 7500);
             UpdateTactics(map, wg, team);
             UpdateSiegeTactics(map, wg, team);
             if (BotBattleStats.Active)
@@ -3426,6 +3523,15 @@ private:
                     c.InfantryStalls,c.InfantryRecovered,c.VehicleStalls,c.VehicleRecovered,c.Interrupts,c.Controls,fighting,moving,corporals,lieutenants,native,c.Kills,c.BotDeaths);
             }
         }
+
+        // Give tower crews first claim on the normal construction budget.
+        bool const defender = team == wg->GetDefenderTeam();
+        for (uint32 i = 0; i < budget; i += SquadSize)
+            if (defender && IsCounterAttack(_counterattackOrders[i / SquadSize]))
+                EnsureVehicle(map, wg, team, i, _roster[team][i], map->GetCreature(_roster[team][i].Soldier));
+        for (uint32 i = 0; i < budget; i += SquadSize)
+            if (!defender || !IsCounterAttack(_counterattackOrders[i / SquadSize]))
+                EnsureVehicle(map, wg, team, i, _roster[team][i], map->GetCreature(_roster[team][i].Soldier));
 
         // Squad staging (rally waves at spawn) & tight squad cohesion on the march.
         for (uint32 sqStart = 0; sqStart < budget; sqStart += SquadSize)
@@ -3465,15 +3571,21 @@ private:
             bool hasLiveVeh = false;
             if (Creature* veh = map->GetCreature(_roster[team][sqStart].Vehicle); veh && veh->IsAlive())
                 hasLiveVeh = true;
-            bool hold = ShouldHoldSquadStaging(_elapsed, SquadRallyUntil[team][squad], readyCount, anyCombat, hasLiveVeh);
+            bool hold = ShouldHoldSquadStaging(_elapsed, SquadRallyUntil[team][squad], readyCount, aliveCount, anyCombat, hasLiveVeh);
             if (!hold)
                 SquadRallyUntil[team][squad] = 0;
             bool followLeader = !hold && !hasLiveVeh && readyCount >= 2 && anchorUnit->IsAlive() && !anchorUnit->IsInCombat();
+            auto* anchorAI = GetBotWarSoldierAI(anchorUnit);
+            bool const screenBuilder = defender && IsCounterAttack(_counterattackOrders[squad])
+                && !anyCombat && !hasLiveVeh && anchorAI && anchorAI->HasBuildSite();
             for (uint32 j = sqStart; j < sqEnd; ++j)
                 if (Creature* m = map->GetCreature(_roster[team][j].Soldier); m && m->IsAlive())
                     if (auto* ai = GetBotWarSoldierAI(m))
                     {
-                        ai->SetStagingHold(hold, anchorPos);
+                        uint32 const member = j - sqStart;
+                        bool const guardsBuilder = screenBuilder && (member == 2 || member == 4)
+                            && m->GetExactDist2d(&anchorPos) <= 35.f;
+                        ai->SetStagingHold(hold || guardsBuilder, anchorPos);
                         ai->SetSquadAnchor(followLeader && m != anchorUnit, anchorPos);
                     }
         }
@@ -3488,7 +3600,7 @@ private:
                 if (!bot || !bot->IsAlive() || bot->IsInCombat() || bot->GetVehicle())
                     continue;
                 auto* ai = GetBotWarSoldierAI(bot);
-                if (!ai || IsTowerDefense(ai->GetLane()) || ai->HasLogisticsOrder())
+                if (!ai || !ai->CanCrewSiegeVehicle() || IsTowerDefense(ai->GetLane()) || ai->HasLogisticsOrder())
                     continue;
                 float d = bot->GetExactDist(&targetPos);
                 if (i >= preferSquadStart && i < preferSquadStart + SquadSize)
@@ -3658,18 +3770,19 @@ private:
 
         if (team == wg->GetDefenderTeam())
         {
-            // DEFENDER SPAWN LOGIC: Keep garrison deploys inside the Fortress; counter-attack and field
-            // roaming squads exit outside via the Fortress Defender Portals just like Retail defenders.
-            if (IsCounterAttack(lane) || IsWorkshop(lane))
+            Lane const order = _counterattackOrders[index / SquadSize];
+            lane = IsCounterAttack(order) ? order : DefenderGarrisonLane(lane);
+            Lane const muster = DefenderGarrisonLane(lane);
+            if (liveEscortVeh && IsCounterAttack(lane) && liveEscortVeh->GetPositionX() < 5175.f)
             {
                 bool westPortal = (lane == SouthWest || lane == WorkshopWest || lane == WorkshopSouthWest
                     || (lane == South && (index / SquadSize) % 2 == 0));
                 pos = westPortal ? Position{5135.0f, 2852.0f, 408.2f, 3.14f}
                                  : Position{5135.0f, 2830.0f, 408.2f, 3.14f};
             }
-            else if (lane == KeepWest)
+            else if (muster == KeepWest)
                 pos = Position{5392.91f, 2975.26f, 415.22f, 3.14f};
-            else if (lane == KeepEast)
+            else if (muster == KeepEast)
                 pos = Position{5391.61f, 2707.72f, 415.05f, 3.14f};
             else
                 pos = Position{5392.00f, 2841.00f, 415.00f, 3.14f};
@@ -3886,7 +3999,9 @@ private:
             slot.Vehicle.Clear();
             slot.VehicleRespawnAt = _elapsed + 3000;
         }
-        Lane const lane = ai->GetLane();
+        bool const defender = team == wg->GetDefenderTeam();
+        Lane const towerOrder = defender ? _counterattackOrders[index / SquadSize] : LaneCount;
+        Lane const lane = IsCounterAttack(towerOrder) ? towerOrder : ai->GetLane();
         uint32 current = wg->GetData(team == TEAM_ALLIANCE ? BATTLEFIELD_WG_DATA_VEHICLE_A : BATTLEFIELD_WG_DATA_VEHICLE_H);
         uint32 maximum = wg->GetData(team == TEAM_ALLIANCE ? BATTLEFIELD_WG_DATA_MAX_VEHICLE_A : BATTLEFIELD_WG_DATA_MAX_VEHICLE_H);
         uint32 humanReserve = wg->GetWarPlayerCount(team) >= 2 && maximum ? 1 : 0;
@@ -3895,8 +4010,7 @@ private:
             slot.BuildStartedAt = 0;
             ai->SetBuildSite(false);
         };
-        bool eligibleLane = IsAssault(lane) || IsCounterAttack(lane) || IsWorkshop(lane)
-            || lane == KeepCenter || lane == KeepWest || lane == KeepEast;
+        bool eligibleLane = defender ? IsCounterAttack(towerOrder) : IsAssault(lane) || IsWorkshop(lane);
         bool severePin = soldier->HealthBelowPct(35) || soldier->HasUnitState(UNIT_STATE_CONTROLLED);
         bool pinned = severePin || (slot.FactoryId == NoBuildWorkshop && soldier->IsInCombat() && !soldier->getAttackers().empty());
         if (!eligibleLane || !HasVehicleBuildRank(slot.KillCredits, team == wg->GetAttackerTeam()) || pinned || soldier->GetVehicle()
@@ -4026,12 +4140,14 @@ private:
                     wallsStanding = true;
                     break;
                 }
-        VehicleRole role = NextVehicle(team == wg->GetAttackerTeam(), catapults, demolishers, siegeEngines, wallsStanding);
+        // Demolishers can shell a tower from the verified approach even if a ram cannot reach its base.
+        VehicleRole role = defender && IsCounterAttack(towerOrder) ? VehicleRole::Demolisher
+            : NextVehicle(!defender, catapults, demolishers, siegeEngines, wallsStanding);
         uint32 entry = role == VehicleRole::Catapult ? NPC_WINTERGRASP_CATAPULT : NPC_WINTERGRASP_DEMOLISHER;
         if (role == VehicleRole::SiegeEngine)
             entry = team == TEAM_ALLIANCE ? NPC_WINTERGRASP_SIEGE_ENGINE_ALLIANCE : NPC_WINTERGRASP_SIEGE_ENGINE_HORDE;
 
-        Lane vehLane = VehicleLaneForWorkshop(team == wg->GetAttackerTeam(), lane,
+        Lane vehLane = IsCounterAttack(towerOrder) ? towerOrder : VehicleLaneForWorkshop(!defender, lane,
             slot.FactoryId == BATTLEFIELD_WG_WORKSHOP_SW || slot.FactoryId == BATTLEFIELD_WG_WORKSHOP_NW,
             slot.FactoryId == BATTLEFIELD_WG_WORKSHOP_SE || slot.FactoryId == BATTLEFIELD_WG_WORKSHOP_NE,
             slot.FactoryId == BATTLEFIELD_WG_WORKSHOP_KEEP_WEST,
@@ -4061,6 +4177,248 @@ private:
         }
         cancelBuild();
         slot.VehicleRespawnAt = _elapsed + 3000;
+    }
+
+    uint32 AssignDefenderCounterattacks(Map* map, BattlefieldWG* wg, TeamId team,
+        std::array<Lane, MaxSquads>& orders, std::array<bool, MaxSquads>& assigned,
+        std::array<GameObject*, MaxSquads>& wallOrders)
+    {
+        auto health = [](GameObject const& building)
+        {
+            auto const& state = building.GetGOValue()->Building;
+            return building.GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED ? 0u
+                : state.MaxHealth ? uint32(100ull * state.Health / state.MaxHealth) : 100u;
+        };
+
+        KeepPressure pressure = KeepPressure::Secure;
+        for (uint32 entry : {191805u, 191810u})
+            if (GameObject* building = wg->GetBotWarBuilding(entry); building && health(*building) == 0)
+                pressure = KeepPressure::Breached;
+
+        TeamId const enemy = wg->GetAttackerTeam();
+        struct Threat { GameObject* Wall = nullptr; Lane Wing = KeepCenter; uint32 Score = 0; uint32 Squads = 0; };
+        std::array<Threat, 3> threats{};
+        for (auto [entry, lane] : { std::pair{190375u, KeepCenter}, {190374u, KeepWest}, {190376u, KeepEast},
+            {190371u, KeepWest}, {190372u, KeepEast}, {190369u, KeepWest}, {190370u, KeepEast},
+            {191803u, KeepWest}, {191807u, KeepEast}, {191804u, KeepWest}, {191806u, KeepEast},
+            {191805u, KeepCenter}, {191810u, KeepCenter} })
+        {
+            GameObject* wall = wg->GetBotWarBuilding(entry);
+            if (!wall)
+                continue;
+            uint32 const hp = wall->GetGOValue()->Building.Health;
+            auto [sample, first] = _wallDamage.try_emplace(entry, hp, 0u);
+            auto& [lastHealth, damagedAt] = sample->second;
+            if (!first && hp < lastHealth)
+                damagedAt = _elapsed;
+            lastHealth = hp;
+            uint32 siegeVehicles = 0;
+            for (ObjectGuid guid : wg->GetVehicleGuids(enemy))
+                if (Creature* vehicle = map->GetCreature(guid); vehicle && vehicle->IsAlive()
+                    && vehicle->GetExactDist(wall) <= 95.f && vehicle->GetVehicleKit() && vehicle->GetVehicleKit()->GetPassenger(0))
+                    ++siegeVehicles;
+            bool const recentDamage = damagedAt && _elapsed - damagedAt <= 20000;
+            uint32 const score = DefenderWallThreat(siegeVehicles, recentDamage, health(*wall) == 0);
+            Threat& threat = threats[lane - KeepCenter];
+            if (score > threat.Score)
+                threat = { wall, lane, score, 0 };
+        }
+        if (pressure == KeepPressure::Secure && std::ranges::any_of(threats, [](Threat const& t) { return t.Score != 0; }))
+            pressure = KeepPressure::Threatened;
+
+        struct Tower
+        {
+            GameObject* Building = nullptr;
+            uint32 Health = 100;
+            uint32 Enemies = 0;
+            uint32 Crews = 0;
+            bool Supply = false;
+        };
+        std::array<Tower, SouthernTowerLanes.size()> towers{};
+        uint32 standingTowers = 0;
+        for (uint32 i = 0; i < towers.size(); ++i)
+        {
+            Tower& tower = towers[i];
+            Lane const lane = SouthernTowerLanes[i];
+            uint32 const entry = CounterattackTowerEntry(lane);
+            tower.Building = wg->GetBotWarBuilding(entry);
+            if (!tower.Building)
+            {
+                Position const& approach = BotRoutes[lane].back().Pos;
+                map->LoadGrid(approach.GetPositionX(), approach.GetPositionY());
+                tower.Building = wg->GetBotWarBuilding(entry);
+            }
+            if (!tower.Building || tower.Building->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED)
+            {
+                tower.Building = nullptr;
+                continue;
+            }
+            ++standingTowers;
+            tower.Health = health(*tower.Building);
+            bool const west = i != 2 && wg->GetBotWarWorkshopControl(BATTLEFIELD_WG_WORKSHOP_NW) == team;
+            bool const east = i != 1 && wg->GetBotWarWorkshopControl(BATTLEFIELD_WG_WORKSHOP_NE) == team;
+            tower.Supply = west || east;
+            for (RosterSlot const& slot : _roster[enemy])
+                if (Creature* soldier = map->GetCreature(slot.Soldier); soldier && soldier->IsAlive()
+                    && soldier->GetExactDist2d(tower.Building) < 100.f)
+                    ++tower.Enemies;
+            std::list<Player*> players;
+            GetPlayerListInGrid(players, tower.Building, 100.f);
+            for (Player* player : players)
+                if (player->IsAlive() && player->GetTeamId() == enemy && player->IsPvP())
+                    ++tower.Enemies;
+        }
+
+        std::array<Creature*, MaxSquads> leaders{};
+        std::array<Creature*, MaxSquads> reusableVehicles{};
+        uint32 ready = 0;
+        uint32 committed = 0;
+        auto const previous = _counterattackOrders;
+        _counterattackOrders.fill(LaneCount);
+        for (uint32 squad = 0; squad < leaders.size(); ++squad)
+        {
+            RosterSlot const& slot = _roster[team][squad * SquadSize];
+            Creature* leader = map->GetCreature(slot.Soldier);
+            if (leader && leader->IsAlive())
+            {
+                leaders[squad] = leader;
+                ++ready;
+            }
+            orders[squad] = DefenderGarrisonLane(orders[squad]);
+            Creature* vehicle = map->GetCreature(slot.Vehicle);
+            auto* ai = vehicle && vehicle->IsAlive() ? CAST_AI(npc_wg_bot_vehicle, vehicle->AI()) : nullptr;
+            if (!ai)
+                continue;
+
+            Lane const current = ai->AssaultLane();
+            if (IsCounterAttack(current))
+            {
+                assigned[squad] = true;
+                auto lane = std::ranges::find(SouthernTowerLanes, current);
+                Tower& tower = towers[lane - SouthernTowerLanes.begin()];
+                if (tower.Building)
+                {
+                    ++committed;
+                    ++tower.Crews;
+                    orders[squad] = _counterattackOrders[squad] = current;
+                }
+            }
+            else if (IsWorkshop(current) && GetBotWarAreaWorkshopTeam(wg, WorkshopArea(current)) == team
+                && vehicle->GetVehicleKit() && IsBotWarSoldier(vehicle->GetVehicleKit()->GetPassenger(0))
+                && !HasBotWarHumanPassenger(vehicle) && vehicle->GetEntry() != NPC_WINTERGRASP_CATAPULT)
+                reusableVehicles[squad] = vehicle;
+        }
+
+        for (uint32 used = 0; used < DefenderWallResponseLimit(ready); ++used)
+        {
+            Threat* target = nullptr;
+            uint32 bestPriority = 0;
+            for (Threat& threat : threats)
+                if (threat.Wall && threat.Squads < std::clamp(threat.Score / 30, 1u, 3u))
+                {
+                    uint32 const priority = threat.Score / (1 + threat.Squads * 2);
+                    if (priority > bestPriority)
+                    {
+                        bestPriority = priority;
+                        target = &threat;
+                    }
+                }
+            if (!target)
+                break;
+            uint32 best = leaders.size();
+            float distance = std::numeric_limits<float>::max();
+            for (uint32 squad = 0; squad < leaders.size(); ++squad)
+            {
+                Creature* leader = leaders[squad];
+                auto* ai = leader ? GetBotWarSoldierAI(leader) : nullptr;
+                Creature* vehicle = map->GetCreature(_roster[team][squad * SquadSize].Vehicle);
+                if (assigned[squad] || !ai || ai->HasLogisticsOrder() || leader->GetVehicle() || (vehicle && vehicle->IsAlive()))
+                    continue;
+                float score = leader->GetExactDist2d(target->Wall);
+                if (ai->GetDefendedWall() == target->Wall->GetGUID())
+                    score -= 60.f;
+                if (leader->IsInCombat() && score > 65.f)
+                    continue;
+                if (score < distance)
+                {
+                    best = squad;
+                    distance = score;
+                }
+            }
+            if (best == leaders.size())
+                break;
+            assigned[best] = true;
+            orders[best] = target->Wing;
+            wallOrders[best] = target->Wall;
+            ++target->Squads;
+        }
+
+        uint32 limit = CounterattackSquadLimit(ready, standingTowers, pressure);
+        for (; committed < limit; ++committed)
+        {
+            uint32 bestSquad = leaders.size();
+            uint32 bestTower = towers.size();
+            float bestScore = std::numeric_limits<float>::max();
+            for (uint32 squad = 0; squad < leaders.size(); ++squad)
+            {
+                Creature* leader = leaders[squad];
+                auto* ai = leader ? GetBotWarSoldierAI(leader) : nullptr;
+                Creature* vehicle = reusableVehicles[squad];
+                if (assigned[squad] || !ai)
+                    continue;
+                if (!vehicle)
+                {
+                    if (leader->GetVehicle() || ((ai->HasLogisticsOrder() || leader->IsInCombat()) && !IsCounterAttack(previous[squad])))
+                        continue;
+                    if (Creature* ownVehicle = map->GetCreature(_roster[team][squad * SquadSize].Vehicle); ownVehicle && ownVehicle->IsAlive())
+                        continue;
+                }
+
+                for (uint32 i = 0; i < towers.size(); ++i)
+                {
+                    Tower const& tower = towers[i];
+                    if (!tower.Building || tower.Crews >= 3)
+                        continue;
+                    Lane const lane = SouthernTowerLanes[i];
+                    float score = CounterattackTowerScore(tower.Health, tower.Enemies, tower.Crews, tower.Supply)
+                        + (vehicle ? vehicle : leader)->GetExactDist2d(&BotRoutes[lane].back().Pos) * 0.13f;
+                    if (vehicle)
+                        score -= 120.f;
+                    if (previous[squad] == lane)
+                        score -= 110.f; // Preserve a committed infantry escort between scans.
+                    if (bestTower == towers.size() || PreferCounterattackTower(tower.Crews, score, towers[bestTower].Crews, bestScore))
+                    {
+                        bestScore = score;
+                        bestSquad = squad;
+                        bestTower = i;
+                    }
+                }
+            }
+            if (bestSquad == leaders.size())
+                break;
+            Lane const lane = SouthernTowerLanes[bestTower];
+            assigned[bestSquad] = true;
+            orders[bestSquad] = _counterattackOrders[bestSquad] = lane;
+            ++towers[bestTower].Crews;
+            if (Creature* vehicle = reusableVehicles[bestSquad])
+                if (auto* vehicleAI = CAST_AI(npc_wg_bot_vehicle, vehicle->AI()))
+                {
+                    uint32 const first = bestSquad * SquadSize;
+                    vehicleAI->SetRoute(lane, first);
+                    for (uint32 i = first; i < first + SquadSize; ++i)
+                        if (Creature* member = map->GetCreature(_roster[team][i].Soldier))
+                            if (auto* memberAI = GetBotWarSoldierAI(member))
+                            {
+                                memberAI->SetTacticalLane(lane);
+                                memberAI->SetEscortVehicle(vehicle->GetGUID());
+                            }
+                }
+            if (previous[bestSquad] != lane)
+                TC_LOG_INFO("bg.battlefield.botwar", "WG BotWar event=south_counterattack team={} squad={} tower={} health={} enemy_count={}",
+                    uint32(team), bestSquad, CounterattackTowerEntry(lane), towers[bestTower].Health, towers[bestTower].Enemies);
+        }
+        uint32 const fieldLimit = DefenderFieldSquadLimit(ready, pressure);
+        return fieldLimit > committed ? std::min(4u, fieldLimit - committed) : 0;
     }
 
     void UpdateTactics(Map* map, BattlefieldWG* wg, TeamId team)
@@ -4129,55 +4487,13 @@ private:
         for (uint32 squad = 0; squad < orders.size(); ++squad)
             orders[squad] = ResolveSquadLane(wg, team == wg->GetAttackerTeam(), squad * SquadSize);
         std::array<bool, MaxParticipants / SquadSize> assigned{};
-        uint32 reserve = attacker ? WorkshopCaptureReserveSquads : 4;
-        if (!attacker)
-        {
-            // Detect heavy siege pressure on outer fortress walls and launch focused anti-siege sorties.
-            Lane threatenedLane = LaneCount;
-            uint32 worstHp = 95;
-            struct WallCheck { uint32 Entry; Lane CounterLane; };
-            for (WallCheck const& w : { WallCheck{190375, South}, WallCheck{190371, SouthWest}, WallCheck{190372, SouthEast} })
-            {
-                GameObject* wall = wg->GetBotWarBuilding(w.Entry);
-                if (!wall)
-                    continue;
-                auto const& b = wall->GetGOValue()->Building;
-                uint32 hpPct = b.MaxHealth ? uint32(100ull * b.Health / b.MaxHealth) : 100;
-                uint32 enemyVehNear = 0;
-                for (ObjectGuid vg : wg->GetVehicleGuids(wg->GetAttackerTeam()))
-                    if (Creature* v = map->GetCreature(vg); v && v->IsAlive() && v->GetExactDist2d(wall) <= 105.f)
-                        ++enemyVehNear;
-                if (wall->GetDestructibleState() == GO_DESTRUCTIBLE_DESTROYED)
-                    hpPct = 0;
-                if ((hpPct < worstHp || enemyVehNear >= 2) && (threatenedLane == LaneCount || hpPct < worstHp))
-                {
-                    worstHp = hpPct;
-                    threatenedLane = w.CounterLane;
-                }
-            }
-            if (threatenedLane != LaneCount)
-            {
-                uint32 sortieCount = 0;
-                for (uint32 squad = 0; squad < orders.size() && sortieCount < 2; ++squad)
-                {
-                    if (assigned[squad] || IsCounterAttack(orders[squad]))
-                        continue;
-                    RosterSlot const& slot = _roster[team][squad * SquadSize];
-                    Creature* leader = map->GetCreature(slot.Soldier);
-                    auto* ai = leader ? GetBotWarSoldierAI(leader) : nullptr;
-                    if (!leader || !leader->IsAlive() || leader->IsInCombat() || leader->GetVehicle() || !slot.Vehicle.IsEmpty() || !ai || ai->HasBuildSite())
-                        continue;
-                    orders[squad] = threatenedLane;
-                    assigned[squad] = true;
-                    ++sortieCount;
-                }
-            }
-        }
+        std::array<GameObject*, MaxSquads> wallOrders{};
+        uint32 reserve = attacker ? WorkshopCaptureReserveSquads : AssignDefenderCounterattacks(map, wg, team, orders, assigned, wallOrders);
         for (uint32 squad = 0; squad < orders.size() && reserve; ++squad)
-            if (Creature* leader = map->GetCreature(_roster[team][squad * SquadSize].Soldier))
+            if (Creature* leader = map->GetCreature(_roster[team][squad * SquadSize].Soldier); leader && !assigned[squad])
                 if (auto* ai = GetBotWarSoldierAI(leader))
                     for (Objective const& objective : objectives)
-                        if (objective.Hold && ai->GetLane() == objective.LaneId && canReinforce(orders[squad]))
+                        if (objective.Hold && ai->GetLane() == objective.LaneId && (!attacker || canReinforce(orders[squad])))
                         {
                             orders[squad] = objective.LaneId;
                             assigned[squad] = true;
@@ -4228,40 +4544,37 @@ private:
         for (uint32 squad = 0; attacker && squad < orders.size(); ++squad)
             if (!assigned[squad] && IsTowerDefense(orders[squad]) && towerSafe(orders[squad]))
                 orders[squad] = ResolveTowerDefense(orders[squad], true);
-        uint32 patrols = 0;
-        for (uint32 squad = 0; !attacker && squad < orders.size() && patrols < 3; ++squad)
-        {
-            if (assigned[squad]) continue; // Capturing and saving a contested workshop always wins.
-            if (!canReinforce(orders[squad]) && orders[squad] != KeepWest && orders[squad] != KeepEast) continue;
-            RosterSlot const& slot = _roster[team][squad * SquadSize];
-            Creature* leader = map->GetCreature(slot.Soldier);
-            auto* ai = GetBotWarSoldierAI(leader);
-            if (!leader || !leader->IsAlive() || !ai || ai->HasBuildSite() || leader->GetVehicle()
-                || !slot.Vehicle.IsEmpty() || !CanMobilizeKeepDefender(attacker, leader->GetPositionX())) continue;
-            auto& patrol = _patrols[team][squad];
-            if (patrol.Target == LaneCount || (_elapsed >= patrol.Until && !leader->IsInCombat()
-                && (leader->GetExactDist2d(&BotRoutes[patrol.Target].back().Pos) < 80.f || _elapsed > patrol.Until + 90000)))
-            {
-                std::array<Lane, 5> candidates = { WorkshopWest, WorkshopEast, SouthWest, SouthEast, South };
-                Lane next;
-                do { next = candidates[urand(0, uint32(candidates.size()-1))]; } while (next == patrol.Target);
-                patrol.Target = next;
-                patrol.Until = _elapsed + urand(35000, 75000);
-            }
-            orders[squad] = patrol.Target;
-            ++patrols;
-        }
-
         for (uint32 i = 0; i < MaxParticipants; ++i)
         {
             if (Creature* veh = map->GetCreature(_roster[team][i - i % SquadSize].Vehicle); veh && veh->IsAlive())
                 continue; // Keep vehicle squads locked on their vehicle's lane.
             Lane base = ResolveSquadLane(wg, team == wg->GetAttackerTeam(), i);
-            if (!IsAssault(base) && !IsTowerDefense(base) && base != KeepCenter && base != KeepWest && base != KeepEast)
-                continue; // counterattacks retain their tower -> workshop progression
+            if (attacker && !IsAssault(base) && !IsTowerDefense(base))
+                continue;
             if (Creature* soldier = map->GetCreature(_roster[team][i].Soldier))
                 if (auto* ai = GetBotWarSoldierAI(soldier))
+                {
                     ai->SetTacticalLane(orders[i / SquadSize]);
+                    if (GameObject* wall = wallOrders[i / SquadSize])
+                    {
+                        Position position = wall->GetPosition();
+                        if (position.GetPositionX() < 5260.f)
+                        {
+                            Lane const lane = orders[i / SquadSize];
+                            if (lane == KeepWest && position.GetPositionX() >= 5190.f)
+                                position.m_positionY += 24.f;
+                            else if (lane == KeepEast && position.GetPositionX() >= 5190.f)
+                                position.m_positionY -= 24.f;
+                            else
+                                position.m_positionX -= 24.f;
+                        }
+                        else
+                            position.m_positionX += 18.f;
+                        ai->SetWallDefense(wall, position);
+                    }
+                    else
+                        ai->SetWallDefense(nullptr);
+                }
         }
     }
 
@@ -4306,7 +4619,7 @@ private:
             Creature* vehicle=map->GetCreature(slot.Vehicle);
             Creature* leader=map->GetCreature(slot.Soldier);
             if (vehicle && vehicle->IsAlive() && leader && leader->IsAlive()
-                && vehicle->GetPositionX() >= 5035.f && vehicle->GetPositionX() < 5190.f
+                && CanRedirectAtKeep(vehicle->GetPositionX(), vehicle->GetPositionY(), hasBreach)
                 && !HasBotWarHumanPassenger(vehicle) && convoys < maxConvoys)
             {
                 auto* ai=GetBotWarSoldierAI(leader);
@@ -4337,7 +4650,7 @@ private:
                 }
             }
             if ((!vehicle || !vehicle->IsAlive()) && leader && leader->IsAlive() && !leader->IsInCombat()
-                && leader->GetPositionX() >= 5035.f && leader->GetPositionX() < 5190.f && infantryRedirected < maxInfantrySquads)
+                && CanRedirectAtKeep(leader->GetPositionX(), leader->GetPositionY(), hasBreach) && infantryRedirected < maxInfantrySquads)
             {
                 auto* ai = GetBotWarSoldierAI(leader);
                 if (ai && IsAssault(ai->GetLane()) && !ai->HasLogisticsOrder() && !ai->HasWorkshopOrder())
@@ -4371,7 +4684,8 @@ private:
         SquadFocus = {};
         SquadRallyUntil = {};
         _nextTactics.fill(0);
-        _patrols = {};
+        _counterattackOrders.fill(LaneCount);
+        _wallDamage.clear();
         _siegeLane=LaneCount;
         _running = false;
     }
@@ -4379,8 +4693,8 @@ private:
     std::array<std::array<RosterSlot, MaxParticipants>, 2> _roster;
     WintergraspVehicleMapUpdater _vehicleMap;
     std::vector<ObjectGuid> _claimedVehicles;
-    struct PatrolOrder { Lane Target = LaneCount; uint32 Until = 0; };
-    std::array<std::array<PatrolOrder, MaxParticipants / SquadSize>, 2> _patrols{};
+    std::array<Lane, MaxSquads> _counterattackOrders{};
+    std::map<uint32, std::pair<uint32, uint32>> _wallDamage;
     std::array<uint32, 2> _nextTactics{};
     Lane _siegeLane=LaneCount;
     uint32 _timer = 0;

@@ -1423,6 +1423,15 @@ void BattlefieldWG::UpdateTenacity()
         m_tenacityTeam = TEAM_NEUTRAL;
 }
 
+GameObject* BattlefieldWG::GetBotWarVehicleExit(bool west)
+{
+    for (ObjectGuid guid : DefenderPortalList[GetDefenderTeam()])
+        if (guid.GetEntry() == 192951)
+            if (GameObject* portal = GetGameObject(guid); portal && portal->isSpawned() && (portal->GetPositionY() >= 2841.f) == west)
+                return portal;
+    return nullptr;
+}
+
 GameObject* BattlefieldWG::GetBotWarBuilding(uint32 entry)
 {
     for (BfWGGameObjectBuilding* building : BuildingsInZone)

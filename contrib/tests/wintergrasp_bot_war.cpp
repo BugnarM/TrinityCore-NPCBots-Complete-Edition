@@ -92,6 +92,26 @@ int main()
     Check(GuardedTowerEntry(GuardSouth) == 190357 && ResolveTowerDefense(GuardSouth, true) == Center, "south tower assignment");
     Check(GuardedTowerEntry(GuardSouthWest) == 190356 && ResolveTowerDefense(GuardSouthWest, true) == West, "west tower assignment");
     Check(GuardedTowerEntry(GuardSouthEast) == 190358 && ResolveTowerDefense(GuardSouthEast, true) == East, "east tower assignment");
+    Check(CounterattackTowerEntry(South) == 190357 && CounterattackTowerEntry(SouthWest) == 190356
+        && CounterattackTowerEntry(SouthEast) == 190358, "southern siege points target the wrong towers");
+    Check(DefenderGarrisonLane(SouthWest) == KeepWest && DefenderGarrisonLane(SouthEast) == KeepEast
+        && DefenderGarrisonLane(South) == KeepCenter, "recall to the wrong fortress wing");
+    for (uint32_t size = 0; size <= MaxParticipants / SquadSize; ++size)
+        for (uint32_t towers = 0; towers <= 3; ++towers)
+        {
+            uint32_t safe = CounterattackSquadLimit(size, towers, KeepPressure::Secure);
+            uint32_t threatened = CounterattackSquadLimit(size, towers, KeepPressure::Threatened);
+            Check(safe <= size / 2 && threatened <= size / 4 && threatened <= safe, "counterattack stripped the keep garrison");
+            Check(safe <= towers * 3, "surplus crews dispatched to destroyed towers");
+            Check(CounterattackSquadLimit(size, towers, KeepPressure::Breached) == 0, "inner breach should suspend new sorties");
+        }
+    Check(CounterattackSquadLimit(2, 3, KeepPressure::Secure) == 1
+        && CounterattackSquadLimit(8, 3, KeepPressure::Secure) == 3, "small or standard roster fails to counterattack");
+    Check(CounterattackTowerScore(50, 1, 0, true) < CounterattackTowerScore(100, 1, 0, true)
+        && CounterattackTowerScore(90, 1, 0, true) < CounterattackTowerScore(90, 1, 0, false)
+        && CounterattackTowerScore(90, 1, 0, false) < CounterattackTowerScore(90, 4, 0, false)
+        && CounterattackTowerScore(90, 1, 0, false) < CounterattackTowerScore(90, 1, 2, false),
+        "tower priority ignores damage, supply, resistance or existing crews");
     Check(VehicleLaneForWorkshop(true, Center, true, false, false, false) == West, "attacker NW/SW vehicle pushes West");
     Check(VehicleLaneForWorkshop(true, Center, false, true, false, false) == East, "attacker NE/SE vehicle pushes East");
     Check(VehicleLaneForWorkshop(false, KeepWest, true, false, false, false) == SouthWest, "defender must never take attacker West assault lane");
@@ -104,13 +124,43 @@ int main()
         && ConcurrentBuilderLimit(3, false) == 3 && ConcurrentBuilderLimit(6, false) == 3
         && ConcurrentBuilderLimit(2, true) == 3 && ConcurrentBuilderLimit(4, true) == 4,
         "builder limit scales appropriately for defenders and attackers");
-    Check(ShouldHoldSquadStaging(1000, 9000, 2, false, false), "small squad waits briefly to rally");
-    Check(!ShouldHoldSquadStaging(1000, 9000, 3, false, false), "3+ squadmates release staging hold");
-    Check(!ShouldHoldSquadStaging(9000, 9000, 1, false, false), "expired staging window releases squad");
-    Check(!ShouldHoldSquadStaging(1000, 9000, 1, true, false), "combat breaks staging hold");
+    Check(ShouldHoldSquadStaging(1000, 9000, 2, 5, false, false), "small squad waits briefly to rally");
+    Check(!ShouldHoldSquadStaging(1000, 9000, 3, 5, false, false), "3+ squadmates release staging hold");
+    Check(!ShouldHoldSquadStaging(9000, 9000, 1, 5, false, false), "expired staging window releases squad");
+    Check(!ShouldHoldSquadStaging(1000, 9000, 1, 5, true, false), "combat breaks staging hold");
+    Check(!ShouldHoldSquadStaging(1000, 9000, 2, 2, false, false), "survivors waited for unavailable squadmates");
+    for (uint32_t profile = 0; profile < ProfileCount; ++profile)
+    {
+        auto const open = EscortOffset(2, profile, false);
+        auto const bridge = EscortOffset(2, profile, true);
+        Check(bridge.Side == 0.f && bridge.Ahead < 0.f, "escort spread off the bridge");
+        if (IsHealer(profile))
+            Check(open.Ahead <= -10.f && !CanCrewVehicle(profile), "healer drafted as crew or positioned ahead of the convoy");
+        if (IsMelee(profile))
+            Check(open.Ahead > 0.f && CanCrewVehicle(profile), "melee escort did not screen the front");
+    }
+    for (bool moving : {false, true})
+        for (uint32_t distance = 0; distance < 100; ++distance)
+            Check(!ShouldMountToCatchConvoy(float(distance), moving) || !ShouldDismountAtConvoy(float(distance), moving),
+                "convoy escort oscillates between mounting and dismounting");
+    Check(!ShouldMountToCatchConvoy(30.f, false) && ShouldMountToCatchConvoy(65.f, false),
+        "stationary convoy forces repeated mount changes on the approach");
     Check(CanMobilizeKeepDefender(false, 5392.f) && !CanMobilizeKeepDefender(true, 5392.f)
         && CanMobilizeKeepDefender(true, 4950.f),
         "keep defenders can sortie via portals while attackers never retreat through intact walls");
+    Check(PreferWestDefenderExit(SouthWest, 9) && !PreferWestDefenderExit(SouthEast, 0)
+        && PreferWestDefenderExit(South, 0) && !PreferWestDefenderExit(South, SquadSize),
+        "counterattack crews were routed to the wrong flank exit");
+    Check(DefenderWallResponseLimit(2) == 0 && DefenderWallResponseLimit(9) == 3 && DefenderWallResponseLimit(24) == 6,
+        "wall reactions can strip the keep garrison");
+    Check(PreferCounterattackTower(0, 250.f, 1, 20.f) && !PreferCounterattackTower(1, 20.f, 0, 250.f),
+        "an unassigned southern tower lost priority to another crew at an already covered tower");
+    Check(!DefenderWallThreat(0, false, true) && DefenderWallThreat(1, false, false) > 0
+        && DefenderWallThreat(1, true, true) > DefenderWallThreat(1, false, false),
+        "wall response ignores active pressure or stays permanently on a quiet old breach");
+    Check(CanRedirectAtKeep(5216.f, 2726.f, true) && !CanRedirectAtKeep(5216.f, 2726.f, false)
+        && !CanRedirectAtKeep(5216.f, 2770.f, true) && !CanRedirectAtKeep(5290.f, 2841.f, true),
+        "east breach routing strands the outer assault or sends troops in the courtyard back outside");
     Check(NextVehicle(true, 0, 1, 1, true) == VehicleRole::Demolisher
         && NextVehicle(true, 0, 2, 2, true) == VehicleRole::Demolisher
         && NextVehicle(true, 0, 3, 2, true) == VehicleRole::Catapult,

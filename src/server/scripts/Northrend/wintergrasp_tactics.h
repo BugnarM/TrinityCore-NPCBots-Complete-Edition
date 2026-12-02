@@ -19,6 +19,36 @@ enum SoldierProfile : uint8_t
 };
 constexpr bool IsMelee(uint32_t profile) { return profile == Warrior || profile == Rogue; }
 constexpr bool IsHealer(uint32_t profile) { return profile == HolyPriest || profile == HolyPaladin || profile == RestorationShaman; }
+struct ConvoyOffset
+{
+    float Ahead;
+    float Side;
+};
+
+constexpr ConvoyOffset EscortOffset(uint32_t slot, uint32_t profile, bool narrowRoad)
+{
+    float const side = slot % 2 == 0 ? -1.f : 1.f;
+    if (narrowRoad)
+        return {-5.f - float(slot % SquadSize) * 3.f, 0.f};
+    if (IsHealer(profile))
+        return {-13.f, side * 4.f};
+    if (IsMelee(profile))
+        return {7.f, side * 9.f};
+    return {-4.f, side * 11.f};
+}
+
+constexpr bool CanCrewVehicle(uint32_t profile) { return !IsHealer(profile); }
+
+constexpr bool ShouldMountToCatchConvoy(float distance, bool moving)
+{
+    return distance > (moving ? 38.f : 60.f);
+}
+
+constexpr bool ShouldDismountAtConvoy(float distance, bool moving)
+{
+    return distance <= (moving ? 15.f : 24.f);
+}
+
 constexpr SoldierProfile ProfileForSlot(uint32_t slot)
 {
     uint32_t squad = slot / SquadSize;

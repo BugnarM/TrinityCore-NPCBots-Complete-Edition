@@ -334,6 +334,7 @@ class BattlefieldWG : public Battlefield
         /// Return pointer to relic object
         GameObject* GetRelic() { return GetGameObject(m_titansRelicGUID); }
         GameObject* GetBotWarBuilding(uint32 entry);
+        GameObject* GetBotWarVehicleExit(bool west);
         GameObject* GetBotWarWorkshopFlag(bool west);
         GameObject* GetBotWarWorkshopFlagForArea(uint32 area);
         TeamId GetBotWarWorkshopControl(uint8 id) const;
