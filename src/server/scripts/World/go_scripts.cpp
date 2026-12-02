@@ -406,6 +406,7 @@ enum AmberpineOuthouse
     ITEM_ANDERHOLS_SLIDER_CIDER     = 37247,
     NPC_OUTHOUSE_BUNNY              = 27326,
     QUEST_DOING_YOUR_DUTY           = 12227,
+    QUEST_DOING_YOUR_DUTY_GM        = 99001,
     SPELL_INDISPOSED                = 53017,
     SPELL_INDISPOSED_III            = 48341,
     SPELL_CREATE_AMBERSEEDS         = 48330,
@@ -424,8 +425,11 @@ public:
 
         bool OnGossipHello(Player* player) override
         {
-            QuestStatus status = player->GetQuestStatus(QUEST_DOING_YOUR_DUTY);
-            if (status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE || status == QUEST_STATUS_REWARDED)
+            auto activeOrDone = [](QuestStatus s) {
+                return s == QUEST_STATUS_INCOMPLETE || s == QUEST_STATUS_COMPLETE || s == QUEST_STATUS_REWARDED;
+            };
+            if (activeOrDone(player->GetQuestStatus(QUEST_DOING_YOUR_DUTY)) ||
+                activeOrDone(player->GetQuestStatus(QUEST_DOING_YOUR_DUTY_GM)))
             {
                 AddGossipItemFor(player, GOSSIP_ICON_CHAT, GOSSIP_USE_OUTHOUSE, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
                 SendGossipMenuFor(player, GOSSIP_OUTHOUSE_VACANT, me->GetGUID());
@@ -443,7 +447,9 @@ public:
             if (action == GOSSIP_ACTION_INFO_DEF + 1)
             {
                 CloseGossipMenuFor(player);
-                Creature* target = GetClosestCreatureWithEntry(player, NPC_OUTHOUSE_BUNNY, 3.0f);
+                Creature* target = GetClosestCreatureWithEntry(player, NPC_OUTHOUSE_BUNNY, 5.0f);
+                if (!target)
+                    target = GetClosestCreatureWithEntry(me, NPC_OUTHOUSE_BUNNY, 5.0f);
                 if (target)
                 {
                     target->AI()->SetData(1, player->GetNativeGender());
