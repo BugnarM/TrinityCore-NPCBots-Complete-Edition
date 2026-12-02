@@ -366,5 +366,12 @@
     "after": [
       "2026_11_29_04_companion_hearthstone_party.sql"
     ]
+  },
+  {
+    "file": "npcbot_2026_12_02_00_town_raid_routes.sql",
+    "sha256": "787b15f02b4d2ea86bf61f28f161095461034c4171e284f3a441fa6cfd5debd0",
+    "after": [
+      "npcbot_2026_11_29_02_capital_services_and_connections.sql"
+    ]
   }
 ]

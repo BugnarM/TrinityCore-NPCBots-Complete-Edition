@@ -5079,6 +5079,16 @@ NpcBot.WanderingBots.DynamicZone.SpawnSpacingRadius = 50.0
 #                     A value of 0 disables the limit while still preferring quieter nodes.
 NpcBot.WanderingBots.DynamicZone.MaxNearbyBots = 8
 
+#    NpcBot.WanderingBots.DynamicZone.MaxTownRaidBotsPerTeam
+#    NpcBot.WanderingBots.DynamicZone.TownRaidWaveCooldown
+#        Description: Open-world Town Raid skirmish waves on non-capital outposts
+#                     (Azeroth, Outland, Northrend) flagged with BOTWP_FLAG_TOWN_RAID.
+#                     Completely separate from Stormwind/Orgrimmar CityRaid events.
+#        Default:     3  - (MaxTownRaidBotsPerTeam)
+#                     90 - (TownRaidWaveCooldown, seconds after a wave is defeated)
+NpcBot.WanderingBots.DynamicZone.MaxTownRaidBotsPerTeam = 3
+NpcBot.WanderingBots.DynamicZone.TownRaidWaveCooldown = 90
+
 #
 #    NpcBot.DarkKnight.Enable
 #        Description: Enable or disable Dark Knight Nemesis open-world boss roaming in populated zones.
