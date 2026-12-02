@@ -262,7 +262,8 @@ void DynamicZoneMgr::Update(uint32 diff)
         WanderNode::DoForAllZoneWPs(zone, [&](WanderNode const* wp) {
             if (wp->GetMapId() != map || wp->HasFlag(BotWPFlags::BOTWP_FLAG_NOT_A_START_POINT))
                 return;
-            if (capital && (!wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL) || !wp->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN)))
+            if (capital && (!wp->HasFlag(BotWPFlags::BOTWP_FLAG_CAPITAL_PATROL) || !wp->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN) ||
+                wp->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID)))
                 return;
 
             float distance = std::numeric_limits<float>::max();
