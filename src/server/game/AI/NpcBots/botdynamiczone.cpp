@@ -226,6 +226,7 @@ void DynamicZoneMgr::Update(uint32 diff)
                     return true;
                 });
                 pop.townRaidWaveActive[t] = false;
+                pop.townRaidWaveAnchorId[t] = 0;
                 pop.townRaidWaveCooldownMs[t] = townRaidCooldownMs;
             }
         }
@@ -406,19 +407,40 @@ void DynamicZoneMgr::Update(uint32 diff)
         uint32 const teamLimit = ZoneTeamTarget(entry.faction, pop.target);
 
         auto pick = [&](std::size_t team) -> SpawnCandidate* {
-            SpawnCandidate* best = nullptr;
-            auto priority = [](SpawnCandidate const& candidate) {
-                return SpawnPriority(candidate.nearbyBots, candidate.node->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN),
-                    candidate.playerDistance);
-            };
-            bool const raidAllowed = !pop.townRaidWaveActive[team] &&
+            bool const raidForming = !pop.townRaidWaveActive[team] &&
                 pop.townRaidWaveCooldownMs[team] == 0 && townRaidCount[team] < maxTownRaidPerTeam;
+            uint32 const anchorId = raidForming ? pop.townRaidWaveAnchorId[team] : 0;
+            bool const anchorPresent = anchorId && std::ranges::any_of(entry.nodes, [&](SpawnCandidate const& c) {
+                return c.node->GetWPId() == anchorId && c.teamAllowed[team] && !failed[team].contains(c.node);
+            });
+
+            SpawnCandidate* best = nullptr;
+            auto priority = [raidForming](SpawnCandidate const& candidate) {
+                bool const isRaid = candidate.node->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID);
+                return std::tuple{
+                    raidForming ? !isRaid : true,
+                    isRaid ? 0u : candidate.nearbyBots,
+                    !candidate.node->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN),
+                    candidate.playerDistance
+                };
+            };
             for (auto& candidate : entry.nodes)
-                if (candidate.teamAllowed[team] && !failed[team].contains(candidate.node) &&
-                    (!candidate.node->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID) || raidAllowed) &&
-                    (!spacing || !localLimit || candidate.nearbyBots < localLimit) &&
-                    (!best || priority(candidate) < priority(*best)))
+            {
+                bool const isRaid = candidate.node->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID);
+                if (!candidate.teamAllowed[team] || failed[team].contains(candidate.node))
+                    continue;
+                if (isRaid)
+                {
+                    if (!raidForming)
+                        continue;
+                    if (anchorPresent && candidate.node->GetWPId() != anchorId)
+                        continue;
+                }
+                else if (spacing && localLimit && candidate.nearbyBots >= localLimit)
+                    continue;
+                if (!best || priority(candidate) < priority(*best))
                     best = &candidate;
+            }
             return best;
         };
 
@@ -429,10 +451,16 @@ void DynamicZoneMgr::Update(uint32 diff)
             if (!alliance && !horde)
                 break;
 
+            bool const allyRaid = alliance && alliance->node->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID);
+            bool const hordeRaid = horde && horde->node->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID);
             int32 preferredTeam = -1;
             if (alliance && !horde)
                 preferredTeam = ALLIANCE;
             else if (!alliance && horde)
+                preferredTeam = HORDE;
+            else if (allyRaid && !hordeRaid)
+                preferredTeam = ALLIANCE;
+            else if (hordeRaid && !allyRaid)
                 preferredTeam = HORDE;
             else if (allianceCount < hordeCount)
                 preferredTeam = ALLIANCE;
@@ -451,7 +479,14 @@ void DynamicZoneMgr::Update(uint32 diff)
             {
                 pop.activeBots.push_back(id);
                 if (wp->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID))
-                    ++townRaidCount[preferredTeam == ALLIANCE ? 0 : 1];
+                {
+                    std::size_t const rteam = preferredTeam == ALLIANCE ? 0 : 1;
+                    if (!pop.townRaidWaveAnchorId[rteam])
+                        pop.townRaidWaveAnchorId[rteam] = wp->GetWPId();
+                    ++townRaidCount[rteam];
+                    if (townRaidCount[rteam] >= maxTownRaidPerTeam)
+                        pop.townRaidWaveActive[rteam] = true;
+                }
                 if (Creature const* newBot = BotDataMgr::FindBot(id))
                 {
                     uint32 team = BotDataMgr::GetTeamForFaction(newBot->GetFaction());
@@ -472,9 +507,6 @@ void DynamicZoneMgr::Update(uint32 diff)
             else
                 failed[preferredTeam == ALLIANCE ? 0 : 1].insert(wp);
         }
-        for (std::size_t t = 0; t < 2; ++t)
-            if (townRaidCount[t] > 0)
-                pop.townRaidWaveActive[t] = true;
     }
 
     SampleCapitalPatrols(elapsed);

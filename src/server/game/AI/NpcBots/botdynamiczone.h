@@ -35,6 +35,7 @@ struct ZonePopulation
     uint32 darkKnightRespawnTimer = 0;
     std::array<uint32, 2> townRaidWaveCooldownMs{};
     std::array<bool, 2> townRaidWaveActive{};
+    std::array<uint32, 2> townRaidWaveAnchorId{};
     std::vector<uint32> activeBots;
     std::vector<ObjectGuid> darkKnights;
     std::vector<PatrolDistrict> patrolDistricts;
