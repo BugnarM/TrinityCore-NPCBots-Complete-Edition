@@ -291,7 +291,7 @@ struct npc_outhouse_bunny : public ScriptedAI
             ++_counter;
             if (_counter < 5)
             {
-                if (Player* player = _playerGuid ? ObjectAccessor::GetPlayer(*me, _playerGuid) : nullptr)
+                if (Player* player = !_playerGuid.IsEmpty() ? ObjectAccessor::GetPlayer(*me, _playerGuid) : nullptr)
                     player->CastSpell(player, SPELL_CAMERA_SHAKE, true);
                 else
                     DoCast(unitCaster, SPELL_CAMERA_SHAKE, true);
