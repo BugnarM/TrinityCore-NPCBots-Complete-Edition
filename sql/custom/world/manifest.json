@@ -380,5 +380,12 @@
     "after": [
       "2026_11_08_01_gmisland_mall_vendors.sql"
     ]
+  },
+  {
+    "file": "2026_12_02_02_gmisland_grizzly_music.sql",
+    "sha256": "2aba81ebf370310bbddcda3dec2c03145d371040208fd6d41f36a5d0bc57b3a8",
+    "after": [
+      "2026_12_02_01_gmisland_outhouse_quest.sql"
+    ]
   }
 ]

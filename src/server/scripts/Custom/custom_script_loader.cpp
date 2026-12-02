@@ -8,6 +8,8 @@
 #include "ScriptedCreature.h"
 #include "Player.h"
 #include "Item.h"
+#include "GameObject.h"
+#include "GameObjectAI.h"
 #include "ItemGossipScript.h"
 #include "JunkSale.h"
 #include "Creature.h"
@@ -1798,6 +1800,82 @@ public:
     }
 };
 
+class gmisland_music_playerscript : public PlayerScript
+{
+public:
+    gmisland_music_playerscript() : PlayerScript("gmisland_music_playerscript") { }
+
+    static constexpr uint32 MAP_KALIMDOR = 1;
+    static constexpr uint32 ZONE_GM_ISLAND = 876;
+    static constexpr uint32 MUSIC_GRIZZLY_HILLS = 12816; // Zone-GrizzlyHillsDay
+
+    void OnLogin(Player* player, bool /*firstLogin*/) override
+    {
+        if (player && player->GetMapId() == MAP_KALIMDOR && player->GetZoneId() == ZONE_GM_ISLAND)
+        {
+            _playersOnGMIsland.insert(player->GetGUID());
+            player->PlayDirectMusic(MUSIC_GRIZZLY_HILLS, player);
+        }
+    }
+
+    void OnUpdateZone(Player* player, uint32 newZone, uint32 /*newArea*/) override
+    {
+        if (!player)
+            return;
+        if (player->GetMapId() == MAP_KALIMDOR && newZone == ZONE_GM_ISLAND)
+        {
+            _playersOnGMIsland.insert(player->GetGUID());
+            player->PlayDirectMusic(MUSIC_GRIZZLY_HILLS, player);
+        }
+        else if (_playersOnGMIsland.erase(player->GetGUID()) > 0)
+            player->PlayDirectMusic(0, player);
+    }
+
+private:
+    std::unordered_set<ObjectGuid> _playersOnGMIsland;
+};
+
+class go_gmisland_music : public GameObjectScript
+{
+public:
+    go_gmisland_music() : GameObjectScript("go_gmisland_music") { }
+
+    struct go_gmisland_musicAI : public GameObjectAI
+    {
+        go_gmisland_musicAI(GameObject* go) : GameObjectAI(go)
+        {
+            _events.ScheduleEvent(1, 1s);
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            _events.Update(diff);
+            while (uint32 eventId = _events.ExecuteEvent())
+            {
+                if (eventId == 1)
+                {
+                    std::vector<Player*> playersNearby;
+                    me->GetPlayerListInGrid(playersNearby, 500.0f);
+                    for (Player* player : playersNearby)
+                        if (player->GetMapId() == gmisland_music_playerscript::MAP_KALIMDOR &&
+                            player->GetZoneId() == gmisland_music_playerscript::ZONE_GM_ISLAND)
+                            me->PlayDirectMusic(gmisland_music_playerscript::MUSIC_GRIZZLY_HILLS, player);
+
+                    _events.ScheduleEvent(1, 5s);
+                }
+            }
+        }
+
+    private:
+        EventMap _events;
+    };
+
+    GameObjectAI* GetAI(GameObject* go) const override
+    {
+        return new go_gmisland_musicAI(go);
+    }
+};
+
 void AddCapitalEnchanterScripts();
 
 void AddCustomScripts()
@@ -1811,5 +1889,7 @@ void AddCustomScripts()
     new companion_delivery_worldscript();
     new boss_illidan_worldboss_script();
     new AutoLearnSpellsScript();
+    new gmisland_music_playerscript();
+    new go_gmisland_music();
 }
 
