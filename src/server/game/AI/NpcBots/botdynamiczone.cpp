@@ -115,6 +115,10 @@ void DynamicZoneMgr::Update(uint32 diff)
         "NpcBot.WanderingBots.DynamicZone.MaxNearbyBots", 8), 0, 100);
     unsigned const capitalLimit = Normalize(sConfigMgr->GetIntDefault(
         "NpcBot.WanderingBots.DynamicZone.CapitalBotsPerCity", 12), 0, 40);
+    unsigned const maxTownRaidPerTeam = Normalize(sConfigMgr->GetIntDefault(
+        "NpcBot.WanderingBots.DynamicZone.MaxTownRaidBotsPerTeam", 3), 0, 20);
+    uint32 const townRaidCooldownMs = uint32(std::max(0, sConfigMgr->GetIntDefault(
+        "NpcBot.WanderingBots.DynamicZone.TownRaidWaveCooldown", 90))) * 1000;
 
     // Queue removals through BotDataMgr: never delete map-owned creatures here.
     for (auto it = _populatedZones.begin(); it != _populatedZones.end();)
@@ -130,6 +134,11 @@ void DynamicZoneMgr::Update(uint32 diff)
             pop.darkKnightRespawnTimer -= elapsed;
         else
             pop.darkKnightRespawnTimer = 0;
+        for (std::size_t t = 0; t < 2; ++t)
+        {
+            if (!pop.townRaidWaveActive[t])
+                pop.townRaidWaveCooldownMs[t] = pop.townRaidWaveCooldownMs[t] > elapsed ? pop.townRaidWaveCooldownMs[t] - elapsed : 0;
+        }
 
         uint32 const dkRespawnSecs = sConfigMgr->GetIntDefault("NpcBot.DarkKnight.RespawnTime", 300);
         std::erase_if(pop.darkKnights, [&](ObjectGuid guid) {
@@ -188,6 +197,39 @@ void DynamicZoneMgr::Update(uint32 diff)
             }
             return false;
         });
+
+        std::array<unsigned, 2> aliveTownRaid{};
+        for (uint32 id : pop.activeBots)
+        {
+            if (Creature const* bot = BotDataMgr::FindBot(id); bot && bot->IsAlive() &&
+                bot->GetBotAI() && bot->GetBotAI()->IsTownRaidBot())
+            {
+                uint32 const team = BotDataMgr::GetTeamForFaction(bot->GetFaction());
+                if (team == ALLIANCE)
+                    ++aliveTownRaid[0];
+                else if (team == HORDE)
+                    ++aliveTownRaid[1];
+            }
+        }
+        for (std::size_t t = 0; t < 2; ++t)
+        {
+            if (pop.townRaidWaveActive[t] && aliveTownRaid[t] == 0)
+            {
+                uint32 const targetTeam = t == 0 ? ALLIANCE : HORDE;
+                std::erase_if(pop.activeBots, [&](uint32 id) {
+                    Creature const* bot = BotDataMgr::FindBot(id);
+                    if (!bot || bot->IsAlive() || !bot->GetBotAI() || !bot->GetBotAI()->IsTownRaidBot())
+                        return false;
+                    if (BotDataMgr::GetTeamForFaction(bot->GetFaction()) != targetTeam)
+                        return false;
+                    BotDataMgr::DespawnWandererBot(id);
+                    return true;
+                });
+                pop.townRaidWaveActive[t] = false;
+                pop.townRaidWaveCooldownMs[t] = townRaidCooldownMs;
+            }
+        }
+
         if (!occupied) it = _populatedZones.erase(it);
         else ++it;
     }
@@ -337,6 +379,7 @@ void DynamicZoneMgr::Update(uint32 diff)
 
         uint32 allianceCount = 0;
         uint32 hordeCount = 0;
+        std::array<unsigned, 2> townRaidCount{};
         for (uint32 id : pop.activeBots)
         {
             if (Creature const* bot = BotDataMgr::FindBot(id))
@@ -345,10 +388,17 @@ void DynamicZoneMgr::Update(uint32 diff)
                     for (auto& candidate : entry.nodes)
                         candidate.nearbyBots += capital ? withinSpacing(*bot, *candidate.node) : bot->IsInDist2d(candidate.node, spacing);
                 uint32 team = BotDataMgr::GetTeamForFaction(bot->GetFaction());
+                bool const townRaid = bot->GetBotAI() && bot->GetBotAI()->IsTownRaidBot();
                 if (team == ALLIANCE)
+                {
                     ++allianceCount;
+                    if (townRaid) ++townRaidCount[0];
+                }
                 else if (team == HORDE)
+                {
                     ++hordeCount;
+                    if (townRaid) ++townRaidCount[1];
+                }
             }
         }
 
@@ -360,8 +410,11 @@ void DynamicZoneMgr::Update(uint32 diff)
                 return SpawnPriority(candidate.nearbyBots, candidate.node->HasFlag(BotWPFlags::BOTWP_FLAG_SPAWN),
                     candidate.playerDistance);
             };
+            bool const raidAllowed = !pop.townRaidWaveActive[team] &&
+                pop.townRaidWaveCooldownMs[team] == 0 && townRaidCount[team] < maxTownRaidPerTeam;
             for (auto& candidate : entry.nodes)
                 if (candidate.teamAllowed[team] && !failed[team].contains(candidate.node) &&
+                    (!candidate.node->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID) || raidAllowed) &&
                     (!spacing || !localLimit || candidate.nearbyBots < localLimit) &&
                     (!best || priority(candidate) < priority(*best)))
                     best = &candidate;
@@ -396,6 +449,8 @@ void DynamicZoneMgr::Update(uint32 diff)
             if (uint32 id = BotDataMgr::SpawnDynamicZoneBot(0, wp, preferredTeam))
             {
                 pop.activeBots.push_back(id);
+                if (wp->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID))
+                    ++townRaidCount[preferredTeam == ALLIANCE ? 0 : 1];
                 if (Creature const* newBot = BotDataMgr::FindBot(id))
                 {
                     uint32 team = BotDataMgr::GetTeamForFaction(newBot->GetFaction());
@@ -416,6 +471,9 @@ void DynamicZoneMgr::Update(uint32 diff)
             else
                 failed[preferredTeam == ALLIANCE ? 0 : 1].insert(wp);
         }
+        for (std::size_t t = 0; t < 2; ++t)
+            if (townRaidCount[t] > 0)
+                pop.townRaidWaveActive[t] = true;
     }
 
     SampleCapitalPatrols(elapsed);

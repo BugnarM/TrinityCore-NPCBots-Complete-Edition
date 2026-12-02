@@ -45,7 +45,8 @@ enum class BotWPFlags : uint32
     BOTWP_FLAG_CAPITAL_PATROL               = 0x00200000, // waypoint on a dynamic capital patrol route
     BOTWP_FLAG_CAPITAL_CONNECTOR            = 0x00400000, // cross-district route used by a subset of city patrols
     BOTWP_FLAG_CAPITAL_SERVICE              = 0x00800000, // stop and face a nearby city service NPC
-    BOTWP_FLAG_END                          = 0x01000000,
+    BOTWP_FLAG_TOWN_RAID                    = 0x01000000, // waypoint on a capped town-assault wave route
+    BOTWP_FLAG_END                          = 0x02000000,
 
     BOTWP_FLAGS_ALL_VALID                   = BOTWP_FLAG_END - 1,
 

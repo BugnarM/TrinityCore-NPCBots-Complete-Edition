@@ -20386,6 +20386,11 @@ bool bot_ai::IsCapitalPatrol() const
     return GetCapitalFaction(_dynamicWanderMap, _dynamicWanderZone) != CapitalFaction::None;
 }
 
+bool bot_ai::IsTownRaidBot() const
+{
+    return _travel_node_cur && _travel_node_cur->HasFlag(BotWPFlags::BOTWP_FLAG_TOWN_RAID);
+}
+
 uint32 bot_ai::GetCapitalPartner() const
 {
     using namespace NPCBots::DynamicZone;

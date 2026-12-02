@@ -1773,7 +1773,7 @@ public:
             TC_LOG_WARN("scripts", "AutoLearn reached prerequisite pass limit for {}", player->GetGUID().ToString());
         if (totalLearned > 0 && sConfigMgr->GetBoolDefault("AutoLearnSpells.Announce", true))
         {
-            ChatHandler(player->GetSession()).SendSysMessage(Trinity::StringFormat("|cff00ff00[Auto Learn]|r Ai invatat automat {} abilitati noi de clasa!", totalLearned));
+            ChatHandler(player->GetSession()).SendSysMessage(Trinity::StringFormat("|cff00ff00[Auto Learn]|r You have automatically learned {} new class {}!", totalLearned, totalLearned == 1 ? "spell" : "spells"));
         }
     }
 

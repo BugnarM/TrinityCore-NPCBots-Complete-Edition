@@ -219,6 +219,7 @@ public:
     };
     CapitalPatrolStatus GetCapitalPatrolStatus() const;
     void SetCapitalPartner(uint32 entry);
+    bool IsTownRaidBot() const;
     static bool IsWanderNodeAvailableForBotFaction(WanderNode const* wp, uint32 factionTemplateId, bool teleport, bool spawn = false);
     WanderNode const* GetClosestWanderNode() const;
     WanderNode const* GetNextWanderNode(Position const* fromPos, uint8 lvl, bool random) const;
